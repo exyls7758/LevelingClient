@@ -69,6 +69,12 @@ internal static class SessionLoopbackSelfTest
                         "loopback", "Diagnostic", new IPEndPoint(IPAddress.Loopback, udpPort), "", true, false })!;
                 var control = (Task)typeof(RemoteSessionService).GetMethod("ControlLoopAsync", flags)!.Invoke(session,
                     new object[] { generation, session.GetVideoSessionToken(generation) })!;
+                if (host)
+                    await Until(() => session.GetSnapshot().RemoteGamepadConnected);
+                else
+                    await session.PublishGamepadAsync(new RemoteGamepadPacket { Connected = true, UserIndex = 0, Sequence = cycle });
+                if (session.GetStreamConfig() != null) throw new Exception("Unexpected video during pad test");
+                Log($"PASS cycle={cycle} gamepad without video");
                 // Exercise the real JSON envelope, priority queue and read loop.
                 // Start/ACK and held input semantics are separately tested with a fake OS sink.
                 if(session.TryPublishDesktopInput(new DesktopInputPacket {Kind="key",Epoch=cycle,Sequence=1,Code=65,Down=true},generation-1))

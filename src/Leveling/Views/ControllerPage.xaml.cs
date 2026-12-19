@@ -784,17 +784,40 @@ namespace Multiverse.Views
         private void PadOnly_Click(object sender, RoutedEventArgs e)
         {
             var session = RemoteSessionService.Instance.GetSnapshot();
+            if (!session.Connected || session.StreamConfig != null) return;
+            if (!_gamepad.PadOnlyEnabled(session))
+            {
+                if (session.Role == RemoteSessionRole.Host && !session.RemoteInputAllowed) return;
+                if (session.Role == RemoteSessionRole.Client)
+                {
+                    _tuning.SetClientControllerSource(-1);
+                    ClientSourceComboBox.SelectedIndex = 0;
+                }
+                else ApplyQuickHostSlot(2);
+                _tuning.SetRemoteInputEnabled(true);
+                RemoteInputToggle.IsOn = true;
+            }
             _gamepad.TogglePadOnly(session);
             UpdateRoleAwareControls(session);
         }
 
         private void UpdateRoleAwareControls(RemoteSessionSnapshot session)
         {
-            PadOnlyButton.IsEnabled = session.Connected && session.StreamConfig is null && !_diagnosticRunning;
-            PadOnlyButton.Content = _gamepad.PadOnlyEnabled(session) ? "Desativar sem vídeo" : "Ativar sem vídeo";
             bool disconnected = !session.Connected;
             bool client = session.Connected && session.Role == RemoteSessionRole.Client;
             bool host = session.Connected && session.Role == RemoteSessionRole.Host;
+            PadOnlyButton.IsEnabled = session.Connected && session.StreamConfig is null && !_diagnosticRunning;
+            bool active = _gamepad.PadOnlyEnabled(session);
+            PadOnlyButton.Content = active ? "Desativar" : host ? "Ativar P2 sem vídeo" : "Detectar e enviar";
+            var state = _gamepad.GetSnapshot();
+            PadOnlyStatus.Text = disconnected ? "Conecte os PCs antes de ativar." :
+                session.StreamConfig != null ? "Vídeo ativo • controle normal" :
+                host && !session.RemoteInputAllowed ? "Autorize o controle deste amigo em Amigos." :
+                !active ? (host ? "Seleciona P2. Ative também no cliente." : "Usa a detecção automática. Ative também no host.") :
+                client ? (state.LocalControllerConnected ? $"Enviando • {state.LocalControllerName}" : state.Status) :
+                state.VirtualControllerReady ? $"Controle virtual • P{state.ActualHostSlot}" :
+                state.HostSlotConflict || !string.IsNullOrEmpty(state.LastError) ? state.Status :
+                "Aguardando controle • clique em Detectar e enviar no outro PC.";
             bool clientRoleAvailable = disconnected || client;
             bool clientSettingsEnabled = clientRoleAvailable && !_diagnosticRunning;
             bool hostRoutingEnabled = (disconnected || host) && !_diagnosticRunning;

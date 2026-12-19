@@ -355,7 +355,7 @@
                                             <StackPanel Spacing="4">
                                                 <ToggleSwitch x:Name="RemoteInputToggle" tips:LevelingInfoToolTip.Text="No cliente, controla o envio do controle físico. No host, controla se o Leveling aceita os pacotes de controle recebidos." Header="Aceitar input remoto" IsOn="True" Toggled="RemoteInputToggle_Toggled"/>
                                                 <Button x:Name="PadOnlyButton" Content="Ativar sem vídeo" Click="PadOnly_Click" IsEnabled="False"/>
-                                                <TextBlock Text="Conecte os dois PCs e ative em ambos. Use apenas um aplicativo para enviar o controle." FontSize="11" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="PadOnlyStatus" FontSize="11" TextWrapping="Wrap"/>
                                                 <TextBlock x:Name="RemoteInputPermissionTextBlock" Text="" Foreground="#FFB15A" FontSize="11" TextWrapping="Wrap" Visibility="Collapsed"/>
                                             </StackPanel>
                                         </Border>
