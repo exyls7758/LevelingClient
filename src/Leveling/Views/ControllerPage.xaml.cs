@@ -781,8 +781,17 @@ namespace Multiverse.Views
             }
         }
 
+        private void PadOnly_Click(object sender, RoutedEventArgs e)
+        {
+            var session = RemoteSessionService.Instance.GetSnapshot();
+            _gamepad.TogglePadOnly(session);
+            UpdateRoleAwareControls(session);
+        }
+
         private void UpdateRoleAwareControls(RemoteSessionSnapshot session)
         {
+            PadOnlyButton.IsEnabled = session.Connected && session.StreamConfig is null && !_diagnosticRunning;
+            PadOnlyButton.Content = _gamepad.PadOnlyEnabled(session) ? "Desativar sem vídeo" : "Ativar sem vídeo";
             bool disconnected = !session.Connected;
             bool client = session.Connected && session.Role == RemoteSessionRole.Client;
             bool host = session.Connected && session.Role == RemoteSessionRole.Host;

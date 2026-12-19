@@ -228,6 +228,20 @@ namespace Multiverse.Services
             _remoteInbound.Writer.TryWrite(packet);
         }
 
+        private volatile int _padOnlyGeneration = -1;
+
+        public bool PadOnlyEnabled(RemoteSessionSnapshot session) =>
+            session.Connected && session.SessionGeneration == _padOnlyGeneration;
+
+        public void TogglePadOnly(RemoteSessionSnapshot session)
+        {
+            if (!session.Connected || session.StreamConfig is not null) return;
+            bool enable = !PadOnlyEnabled(session);
+            if (enable && session.Role == RemoteSessionRole.Client)
+                DesktopInputService.Instance.SetMode(DesktopInputMode.Gamepad);
+            _padOnlyGeneration = enable ? session.SessionGeneration : -1;
+        }
+
         private async Task WorkerLoopAsync(CancellationToken token)
         {
             using PeriodicTimer timer =
@@ -267,8 +281,10 @@ namespace Multiverse.Services
                         continue;
                     }
 
-                    if (session.StreamConfig is null)
+                    if (session.StreamConfig is null && !PadOnlyEnabled(session))
                     {
+                        if (session.Role == RemoteSessionRole.Client && _localControllerConnected)
+                            PublishClientDisconnectedIfNeeded("Controle sem vídeo desativado.");
                         if (!IsDiagnosticCaptureActive)
                             ResetClientState();
                         DisconnectVirtualTarget();
@@ -308,7 +324,7 @@ namespace Multiverse.Services
                                 _nextVigemRetryAt = 0;
                         }
 
-                        if (!_tuning.RemoteInputEnabled)
+                        if (!_tuning.RemoteInputEnabled || !session.RemoteInputAllowed)
                         {
                             DisconnectVirtualTarget();
                             SetStatus("HOST • input remoto desativado", "");
