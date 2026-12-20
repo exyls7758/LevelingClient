@@ -18,4 +18,22 @@ Repita o comando de métricas trocando `p5.h264` por `p4.hevc` e `p5.ssim` por `
 
 Para a apresentação real, use `Leveling.exe --video-self-test <arquivo> --seconds 30 --fps 60 --high-fidelity --exercise-presentation`. Esse teste captura o monitor e usa apenas a rede local de loopback. Troque `--high-fidelity` (H.264 P5) por `--hevc` (H.265 P4) para comparar. Acrescente `--exercise-codec-switch` para começar pelo outro codec e trocar antes de iniciar o envio. A opção `--synthetic` substitui a entrada de vídeo por uma textura de cor variável a uma cadência fixa. É útil para avaliar FPS sem depender de mudanças no desktop. Não mede qualidade em jogos ou latência de rede.
 
+## Recuperação NVDEC
+
+Com os dois vídeos de 600 quadros acima e `$probe` apontando para ffprobe, execute o teste abaixo. Ele remove os quadros de 60 a 120 para simular uma fila descartada até a próxima IDR, compara seis prévias BGRA com as da reprodução integral e exige 539 quadros decodificados. A comparação verifica a recuperação da mesma codificação, sem avaliar fidelidade em relação à fonte.
+
+```powershell
+cl.exe /nologo /std:c++20 /utf-8 /O2 /MT /EHsc tests/Quality/DecodeRecovery.cpp /Fo:evidence/DecodeRecovery.obj /Fe:evidence/DecodeRecovery.exe /link src/Leveling/Multiverse.Core/bin/x64/Release/Multiverse.Core.lib
+if ($LASTEXITCODE) { throw 'Falha ao compilar' }
+$env:PATH="$pwd/native;$env:PATH"
+foreach ($name in 'p5.h264','p4.hevc') {
+    $f="evidence/$name"
+    & $probe -v error -select_streams v -show_entries packet=size,flags -of csv=p=0 $f | Set-Content -Encoding ascii "$f.frames"
+    & ./evidence/DecodeRecovery.exe ($name.Split('.')[1]) $f "$f.frames"
+    if ($LASTEXITCODE) { throw "Falha no teste de $name" }
+}
+```
+
+## Controle
+
 Para a regressão de P2, inicie duas instâncias com `--session-loopback-test <nova-pasta> --test-virtual-p2`, uma com `--host` e outra com `--client`. Use um PC de teste com ViGEmBus, entrada de controle habilitada e P1/P2 livres, sem jogos abertos. O cliente envia eixos simulados. O host confere as leituras do Windows e a liberação dos controles. A sessão de diagnóstico começa depois da etapa de autorização.

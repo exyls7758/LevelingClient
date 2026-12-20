@@ -559,15 +559,26 @@ namespace
                 }
             }
 
+            bool idr = false;
             if (annexB)
             {
-                InspectAnnexB(
+                idr = InspectAnnexB(
                     parserData,
                     parserBytes);
             }
             else
             {
                 m_packetsWithoutStartCode.fetch_add(1);
+            }
+
+            // A complete IDR already resets the reference pictures. Tagging
+            // its payload CUVID_PKT_DISCONTINUITY can discard that IDR on
+            // NVDEC, leaving every P-frame corrupt until the next GOP.
+            if (m_discontinuityRequested.load())
+            {
+                if (!keyFrame || !idr)
+                    return -20008; // Let the managed queue request another IDR.
+                m_discontinuityRequested.store(false);
             }
 
             const auto submitNow =
@@ -624,14 +635,6 @@ namespace
             packet.flags =
                 CUVID_PKT_TIMESTAMP |
                 CUVID_PKT_ENDOFPICTURE;
-
-            if (keyFrame &&
-                m_discontinuityRequested.exchange(
-                    false))
-            {
-                packet.flags |=
-                    CUVID_PKT_DISCONTINUITY;
-            }
 
             packet.timestamp =
                 timestamp;
@@ -1539,10 +1542,11 @@ namespace
             return 1;
         }
 
-        void InspectAnnexB(
+        bool InspectAnnexB(
             const std::uint8_t* data,
             std::uint32_t bytes)
         {
+            bool idr = false;
             std::uint32_t i = 0;
 
             while (i + 4u < bytes)
@@ -1577,7 +1581,7 @@ namespace
                 {
                     if (nal + 1u >= bytes) break;
                     const auto type = (data[nal] >> 1) & 63;
-                    if (type == 19 || type == 20) m_idrSlices.fetch_add(1);
+                    if (type == 19 || type == 20) { idr = true; m_idrSlices.fetch_add(1); }
                     else if (type <= 31) m_nonIdrSlices.fetch_add(1);
                     else if (type == 33) m_spsCount.fetch_add(1);
                     else if (type == 34) m_ppsCount.fetch_add(1);
@@ -1594,6 +1598,7 @@ namespace
                     m_nonIdrSlices.fetch_add(1);
                     break;
                 case 5:
+                    idr = true;
                     m_idrSlices.fetch_add(1);
                     break;
                 case 7:
@@ -1632,6 +1637,7 @@ namespace
                     L" • AVCC convertido " +
                     std::to_wstring(m_avccConverted.load()));
             }
+            return idr;
         }
 
         void BuildPreviewGeometry(
