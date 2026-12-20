@@ -80,6 +80,7 @@
                                 <ComboBoxItem Content="Leve • 720p60 • 10 Mbps" Tag="720p"/>
                                 <ComboBoxItem Content="Equilibrado • 1080p60 • 20 Mbps" Tag="1080p"/>
                                 <ComboBoxItem Content="Detalhado • 1440p60 • 35 Mbps" Tag="1440p"/>
+                                <ComboBoxItem Content="Alta fidelidade • 1080p60 • 20 Mbps • P5" Tag="quality"/>
                                 <ComboBoxItem Content="Personalizado • valores salvos" Tag="custom"/>
                             </ComboBox>
                             <Grid ColumnSpacing="8">
@@ -138,8 +139,8 @@
                                             <ComboBoxItem Content="P1" Tag="1"/>
                                             <ComboBoxItem Content="P2" Tag="2"/>
                                             <ComboBoxItem Content="P3" Tag="3"/>
-                                            <ComboBoxItem Content="P4" Tag="4"/>
-                                            <ComboBoxItem Content="P5" Tag="5"/>
+                                            <ComboBoxItem Content="P4 • Qualidade" Tag="4"/>
+                                            <ComboBoxItem Content="P5 • Alta fidelidade" Tag="5"/>
                                             <ComboBoxItem Content="P6" Tag="6"/>
                                             <ComboBoxItem Content="P7" Tag="7"/>
                                         </ComboBox>

@@ -78,7 +78,7 @@ namespace Multiverse.Services
         private const int StaleInputTimeoutMs = 250;
         private const int ConnectedHeartbeatMs = 100;
         private const int ViGEmRetryMs = 2000;
-        private const int SlotEnumerationWaitMs = 220;
+        private const int SlotEnumerationWaitMs = 900;
 
         private const ushort XInputDpadUp = 0x0001;
         private const ushort XInputDpadDown = 0x0002;
@@ -229,6 +229,27 @@ namespace Multiverse.Services
         }
 
         private volatile int _padOnlyGeneration = -1;
+        private int _workerGeneration = -1;
+        private int _workerHostSlot;
+        private long _lastRouteAt;
+        private PadRoute _lastRoute;
+        private int _lastRouteSlot;
+        private bool _routeVerified;
+        private long _lastVerifiedAt;
+
+        private void ReportRoute(PadSession session, PadRoute route, int slot = 0)
+        {
+            if (session.StreamConfig != null || session.Role != RemoteSessionRole.Host) return;
+            long now = Environment.TickCount64;
+            if (now - _lastRouteAt < 1000 && (now - _lastRouteAt < 100 ||
+                (_lastRoute == route && _lastRouteSlot == slot))) return;
+            if (_session.ReportPadRoute(session.SessionGeneration, route, slot))
+            {
+                _lastRouteAt = now;
+                _lastRoute = route;
+                _lastRouteSlot = slot;
+            }
+        }
 
         public bool PadOnlyEnabled(RemoteSessionSnapshot session) =>
             session.Connected && session.SessionGeneration == _padOnlyGeneration;
@@ -251,7 +272,15 @@ namespace Multiverse.Services
             {
                 while (await timer.WaitForNextTickAsync(token))
                 {
-                    RemoteSessionSnapshot session = _session.GetSnapshot();
+                    PadSession session = _session.GetPadSession();
+
+                    if (_workerGeneration != session.SessionGeneration)
+                    {
+                        DisconnectVirtualTarget();
+                        ResetClientState();
+                        _workerGeneration = session.SessionGeneration;
+                        _nextVigemRetryAt = _lastRouteAt = 0;
+                    }
 
                     if (ConsumeNeutralizeRequest())
                     {
@@ -281,8 +310,10 @@ namespace Multiverse.Services
                         continue;
                     }
 
-                    if (session.StreamConfig is null && !PadOnlyEnabled(session))
+                    if (session.StreamConfig is null && session.SessionGeneration != _padOnlyGeneration)
                     {
+                        if (session.RecentGamepad && session.RemoteInputAllowed)
+                            ReportRoute(session, PadRoute.Disabled);
                         if (session.Role == RemoteSessionRole.Client && _localControllerConnected)
                             PublishClientDisconnectedIfNeeded("Controle sem vídeo desativado.");
                         if (!IsDiagnosticCaptureActive)
@@ -304,20 +335,29 @@ namespace Multiverse.Services
                         else if (IsDiagnosticCaptureActive)
                             PublishDiagnosticNeutralHeartbeat();
                         else
-                            PollClientController();
+                        {
+                            try { PollClientController(); }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                PublishClientDisconnectedIfNeeded("CLIENTE • falha na leitura • tentando novamente");
+                                SetStatus("CLIENTE • reconectando controle", ex.Message);
+                                await Task.Delay(100, token);
+                            }
+                        }
                         DisconnectVirtualTarget();
                         DrainRemoteQueue();
                         continue;
                     }
 
-                    ResetClientState();
-
                     if (session.Role == RemoteSessionRole.Host)
                     {
+                        // This explicit shortcut is a session-only P2 lock. Do not
+                        // route it through the preferred slot for normal streaming.
+                        _workerHostSlot = session.StreamConfig == null ? 2 : _tuning.HostPlayerSlot;
                         bool rebindRequested = ConsumeRebindRequest();
                         if (rebindRequested ||
                             (_virtualController is not null &&
-                             _boundHostSlotPreference != _tuning.HostPlayerSlot))
+                             _boundHostSlotPreference != _workerHostSlot))
                         {
                             DisconnectVirtualTarget();
                             if (rebindRequested)
@@ -328,12 +368,22 @@ namespace Multiverse.Services
                         {
                             DisconnectVirtualTarget();
                             SetStatus("HOST • input remoto desativado", "");
+                            if (session.RemoteInputAllowed) ReportRoute(session, PadRoute.Disabled);
                             DrainRemoteQueue();
                             continue;
                         }
 
-                        ProcessNewestRemotePacket();
+                        ProcessNewestRemotePacket(session);
                         EnforceHostWatchdog();
+                        if (session.StreamConfig == null)
+                        {
+                            var route = _hostSlotConflict ? PadRoute.Occupied :
+                                _staleNeutralActive ? PadRoute.Stale :
+                                !_remoteControllerConnected ? PadRoute.Waiting :
+                                _virtualController is null ? PadRoute.DriverError :
+                                _routeVerified ? PadRoute.Ready : PadRoute.Waiting;
+                            ReportRoute(session, route, _actualHostSlot > 0 ? _actualHostSlot : _requestedHostSlot);
+                        }
                     }
                 }
             }
@@ -988,12 +1038,12 @@ namespace Multiverse.Services
             }
         }
 
-        private void ProcessNewestRemotePacket()
+        private void ProcessNewestRemotePacket(PadSession session)
         {
             RemoteGamepadPacket? newest = null;
             while (_remoteInbound.Reader.TryRead(out RemoteGamepadPacket? packet))
             {
-                newest = packet;
+                if (packet.SessionGeneration == session.SessionGeneration) newest = packet;
             }
 
             if (newest is null)
@@ -1013,7 +1063,7 @@ namespace Multiverse.Services
                 _lastLeftThumbY = newest.LeftThumbY;
                 _lastRightThumbX = newest.RightThumbX;
                 _lastRightThumbY = newest.RightThumbY;
-                _requestedHostSlot = _tuning.HostPlayerSlot;
+                _requestedHostSlot = _workerHostSlot;
             }
 
             if (!newest.Connected)
@@ -1023,8 +1073,25 @@ namespace Multiverse.Services
                 return;
             }
 
+            bool needsBinding = _virtualController is null;
             if (!EnsureVirtualTarget(now))
                 return;
+
+            // Enumeration can take longer than a heartbeat. Never replay an old
+            // press if the session, permission or controller changed meanwhile.
+            if (needsBinding)
+            {
+                PadSession current = _session.GetPadSession();
+                if (current.SessionGeneration != session.SessionGeneration || current.Role != RemoteSessionRole.Host ||
+                    !current.RemoteInputAllowed || !_tuning.RemoteInputEnabled || current.StreamConfig != session.StreamConfig ||
+                    (current.StreamConfig == null && current.SessionGeneration != _padOnlyGeneration))
+                {
+                    DisconnectVirtualTarget();
+                    return;
+                }
+                if (Environment.TickCount64 - now >= StaleInputTimeoutMs || _remoteInbound.Reader.TryPeek(out _))
+                    return;
+            }
 
             lock (_virtualSync)
             {
@@ -1047,7 +1114,19 @@ namespace Multiverse.Services
                     int actual;
                     lock (_sync) actual = _actualHostSlot;
                     string slot = actual > 0 ? $"P{actual}" : "slot automático";
-                    SetStatus($"HOST • Xbox 360 virtual ativo em {slot} • latest-wins", "");
+                    // Confirm that the submitted report really reached this XInput slot.
+                    // Windows can enumerate a different device during hotplug.
+                    if (actual > 0 && (!_routeVerified || now - _lastVerifiedAt >= 1000))
+                    {
+                        _lastVerifiedAt = now;
+                        _routeVerified = TryGetXInputState((uint)(actual - 1), out var check) &&
+                            check.Gamepad.Buttons == newest.Buttons &&
+                            check.Gamepad.LeftTrigger == newest.LeftTrigger && check.Gamepad.RightTrigger == newest.RightTrigger &&
+                            check.Gamepad.LeftThumbX == newest.LeftThumbX && check.Gamepad.LeftThumbY == newest.LeftThumbY &&
+                            check.Gamepad.RightThumbX == newest.RightThumbX && check.Gamepad.RightThumbY == newest.RightThumbY;
+                    }
+                    SetStatus(_routeVerified ? $"HOST • Xbox 360 confirmado em {slot}" :
+                        $"HOST • verificando Xbox 360 em {slot}", "");
                 }
                 catch (Exception ex)
                 {
@@ -1061,7 +1140,7 @@ namespace Multiverse.Services
         {
             lock (_virtualSync)
             {
-                int requestedSlot = _tuning.HostPlayerSlot;
+                int requestedSlot = _workerHostSlot;
                 if (_virtualController is not null &&
                     _boundHostSlotPreference == requestedSlot)
                 {
@@ -1112,6 +1191,12 @@ namespace Multiverse.Services
             IXbox360Controller controller = CreateNeutralControllerLocked();
             _virtualController = controller;
             int actual = DetectNewOccupiedSlot(before);
+            if (actual < 1 || !VerifyVirtualSlot(controller, actual - 1))
+            {
+                ReleaseVirtualTargetsLocked();
+                SetStatus("HOST • sem slot livre confirmado", "Confira os dispositivos XInput e tente novamente.");
+                return false;
+            }
 
             lock (_sync)
             {
@@ -1161,7 +1246,7 @@ namespace Multiverse.Services
                 _slotReservations.Add(reservation);
                 lock (_sync) _reservationCount = _slotReservations.Count;
 
-                if (!VerifyRequestedSlotOccupied(index))
+                if (!VerifyVirtualSlot(reservation, index))
                 {
                     ReleaseVirtualTargetsLocked();
                     lock (_sync)
@@ -1194,7 +1279,7 @@ namespace Multiverse.Services
             }
 
             _virtualController = CreateNeutralControllerLocked();
-            if (!VerifyRequestedSlotOccupied(requestedIndex))
+            if (!VerifyVirtualSlot(_virtualController, requestedIndex))
             {
                 ReleaseVirtualTargetsLocked();
                 lock (_sync)
@@ -1228,10 +1313,18 @@ namespace Multiverse.Services
             ViGEmClient client = _vigemClient ?? throw new InvalidOperationException("ViGEm client não inicializado.");
             IXbox360Controller controller = client.CreateXbox360Controller();
             controller.AutoSubmitReport = false;
-            controller.Connect();
-            controller.ResetReport();
-            controller.SubmitReport();
-            return controller;
+            try
+            {
+                controller.Connect();
+                controller.ResetReport();
+                controller.SubmitReport();
+                return controller;
+            }
+            catch
+            {
+                try { controller.Disconnect(); } catch { }
+                throw;
+            }
         }
 
         private bool[] ScanXInputOccupancy()
@@ -1242,17 +1335,24 @@ namespace Multiverse.Services
             return occupied;
         }
 
-        private bool VerifyRequestedSlotOccupied(int zeroBasedSlot)
+        private static bool VerifyVirtualSlot(IXbox360Controller controller, int zeroBasedSlot)
         {
+            // An initial all-zero report can be coalesced or lost before
+            // enumeration. Verify ownership through XInput itself, even on
+            // drivers where UserIndex lags hotplug. Never send a button.
+            uint slot = (uint)zeroBasedSlot;
             long deadline = Environment.TickCount64 + SlotEnumerationWaitMs;
             do
             {
-                bool[] occupied = ScanXInputOccupancy();
-                if (zeroBasedSlot >= 0 &&
-                    zeroBasedSlot < occupied.Length &&
-                    occupied[zeroBasedSlot])
+                if (TryGetXInputState(slot, out _))
                 {
-                    return true;
+                    controller.ResetReport();
+                    controller.SetAxisValue(Xbox360Axis.LeftThumbX, 1);
+                    controller.SubmitReport();
+                    bool matched = WaitForAxis(slot, 1);
+                    controller.ResetReport();
+                    controller.SubmitReport();
+                    if (matched && WaitForAxis(slot, 0)) return true;
                 }
                 Thread.Sleep(10);
             }
@@ -1308,6 +1408,7 @@ namespace Multiverse.Services
             lock (_sync)
             {
                 _staleNeutralActive = true;
+                ClearDisplayedStateLocked();
                 _status = "HOST • input sem pacote >250 ms • controle neutralizado";
             }
         }
@@ -1354,6 +1455,7 @@ namespace Multiverse.Services
             ReleaseVirtualTargetsLocked();
             lock (_sync)
             {
+                if (_remoteControllerConnected) ClearDisplayedStateLocked();
                 _remoteControllerConnected = false;
                 _staleNeutralActive = false;
                 _hostSlotConflict = false;
@@ -1363,6 +1465,7 @@ namespace Multiverse.Services
 
         private void ReleaseVirtualTargetsLocked()
         {
+            _routeVerified = false;
             if (_virtualController is not null)
             {
                 TryNeutralizeController(_virtualController);
@@ -2072,6 +2175,21 @@ namespace Multiverse.Services
             left.LeftThumbY == right.LeftThumbY &&
             left.RightThumbX == right.RightThumbX &&
             left.RightThumbY == right.RightThumbY;
+
+        private static bool WaitForAxis(uint index, short value)
+        {
+            for (int i = 0; i < 12; ++i)
+            {
+                if (HasTestAxis(index, value)) return true;
+                Thread.Sleep(2);
+            }
+            return false;
+        }
+
+        internal static bool HasTestAxis(uint index, short axis) =>
+            TryGetXInputState(index, out var state) && GamepadStateEquals(state.Gamepad, new XInputGamepad { LeftThumbX = axis });
+
+        internal static bool TestSlotsFree() => !TryGetXInputState(0, out _) && !TryGetXInputState(1, out _);
 
         private static bool TryGetXInputState(uint userIndex, out XInputState state)
         {

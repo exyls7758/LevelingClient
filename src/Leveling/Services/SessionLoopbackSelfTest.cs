@@ -16,7 +16,7 @@ namespace Multiverse.Services;
 // control/session implementation in two processes. It does NOT test friend auth.
 internal static class SessionLoopbackSelfTest
 {
-    internal static async Task RunAsync(string directory, bool host)
+    internal static async Task RunAsync(string directory, bool host, bool testVirtualP2 = false)
     {
         int exit = 1;
         Directory.CreateDirectory(directory);
@@ -69,7 +69,56 @@ internal static class SessionLoopbackSelfTest
                         "loopback", "Diagnostic", new IPEndPoint(IPAddress.Loopback, udpPort), "", true, false })!;
                 var control = (Task)typeof(RemoteSessionService).GetMethod("ControlLoopAsync", flags)!.Invoke(session,
                     new object[] { generation, session.GetVideoSessionToken(generation) })!;
-                if (host)
+                if (testVirtualP2)
+                {
+                    // Real host driver, simulated client. Small stick values only.
+                    // Never touch an occupied slot or change the user's settings.
+                    if (host)
+                    {
+                        var pad = RemoteGamepadService.Instance;
+                        if (!RemoteGamepadService.TestSlotsFree() || !GamepadTuningService.Instance.RemoteInputEnabled)
+                            throw new Exception("Requires free P1/P2 and remote input enabled.");
+                        int savedSlot = GamepadTuningService.Instance.HostPlayerSlot;
+                        pad.TogglePadOnly(session.GetSnapshot());
+                        try { await Until(() => RemoteGamepadService.HasTestAxis(1, (short)(123 + cycle))); }
+                        catch (TimeoutException)
+                        {
+                            var status = pad.GetSnapshot();
+                            Log($"P2 timeout cycle={cycle} slot={status.ActualHostSlot} state={status.Status} error={status.LastError}");
+                            throw;
+                        }
+                        if (!RemoteGamepadService.HasTestAxis(0, 0) || pad.GetSnapshot().ActualHostSlot != 2)
+                            throw new Exception("P1 was not neutral or P2 was not bound.");
+                        await Until(() => pad.GetSnapshot().StaleNeutralActive && RemoteGamepadService.HasTestAxis(1, 0));
+                        await Until(() => RemoteGamepadService.HasTestAxis(1, (short)(-123 - cycle)));
+                        if (!RemoteGamepadService.HasTestAxis(0, 0)) throw new Exception("P1 changed.");
+                        await Until(() => !session.GetSnapshot().RemoteGamepadConnected);
+                        pad.TogglePadOnly(session.GetSnapshot());
+                        await Until(RemoteGamepadService.TestSlotsFree);
+                        if (GamepadTuningService.Instance.HostPlayerSlot != savedSlot)
+                            throw new Exception("P2 shortcut changed the preferred streaming slot.");
+                    }
+                    else
+                    {
+                        async Task Signal(short axis)
+                        {
+                            for (int i = 0; i < 200; i++)
+                            {
+                                await session.PublishGamepadAsync(new RemoteGamepadPacket
+                                    { Connected = true, UserIndex = 0, Sequence = i + 1, LeftThumbX = axis });
+                                await Task.Delay(25);
+                                if (session.GetSnapshot() is { HostPadRoute: PadRoute.Ready, HostPadSlot: 2 }) return;
+                            }
+                            throw new Exception("P2 unconfirmed: " + session.GetSnapshot().HostPadRoute);
+                        }
+                        await Signal((short)(123 + cycle));
+                        await Until(() => session.GetSnapshot().HostPadRoute == PadRoute.Stale);
+                        await Signal((short)(-123 - cycle));
+                        await session.PublishGamepadAsync(new RemoteGamepadPacket { Connected = false });
+                    }
+                    Log($"PASS cycle={cycle} virtual P2, P1 neutral, watchdog, resume and disconnect");
+                }
+                else if (host)
                     await Until(() => session.GetSnapshot().RemoteGamepadConnected);
                 else
                     await session.PublishGamepadAsync(new RemoteGamepadPacket { Connected = true, UserIndex = 0, Sequence = cycle });
@@ -149,6 +198,7 @@ internal static class SessionLoopbackSelfTest
         catch (Exception ex) { Log("FAIL " + ex); }
         finally
         {
+            if (testVirtualP2 && host && RemoteGamepadService.IsValueCreated) RemoteGamepadService.Instance.Dispose();
             listener?.Stop(); session.Dispose();
             Environment.ExitCode = exit; Application.Current.Exit();
         }

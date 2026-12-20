@@ -793,7 +793,7 @@ namespace Multiverse.Views
                     _tuning.SetClientControllerSource(-1);
                     ClientSourceComboBox.SelectedIndex = 0;
                 }
-                else ApplyQuickHostSlot(2);
+                else _gamepad.RebindVirtualController();
                 _tuning.SetRemoteInputEnabled(true);
                 RemoteInputToggle.IsOn = true;
             }
@@ -806,21 +806,40 @@ namespace Multiverse.Views
             bool disconnected = !session.Connected;
             bool client = session.Connected && session.Role == RemoteSessionRole.Client;
             bool host = session.Connected && session.Role == RemoteSessionRole.Host;
-            PadOnlyButton.IsEnabled = session.Connected && session.StreamConfig is null && !_diagnosticRunning;
+            PadOnlyButton.IsEnabled = session.Connected && session.StreamConfig is null && !_diagnosticRunning &&
+                (!host || session.RemoteInputAllowed || _gamepad.PadOnlyEnabled(session));
             bool active = _gamepad.PadOnlyEnabled(session);
             PadOnlyButton.Content = active ? "Desativar" : host ? "Ativar P2 sem vídeo" : "Detectar e enviar";
             var state = _gamepad.GetSnapshot();
             PadOnlyStatus.Text = disconnected ? "Conecte os PCs antes de ativar." :
                 session.StreamConfig != null ? "Vídeo ativo • controle normal" :
                 host && !session.RemoteInputAllowed ? "Autorize o controle deste amigo em Amigos." :
-                !active ? (host ? "Seleciona P2. Ative também no cliente." : "Usa a detecção automática. Ative também no host.") :
-                client ? (state.LocalControllerConnected ? $"Enviando • {state.LocalControllerName}" : state.Status) :
-                state.VirtualControllerReady ? $"Controle virtual • P{state.ActualHostSlot}" :
-                state.HostSlotConflict || !string.IsNullOrEmpty(state.LastError) ? state.Status :
+                !active ? (host ? "Ative antes de abrir o jogo. Desative o controle no Parsec." : "Com o P2 ativo no host, clique em Detectar e enviar.") :
+                !state.RemoteInputEnabled ? "Ligue a entrada remota para usar o controle." :
+                client ? (!state.LocalControllerConnected ? state.Status : session.HostPadRoute switch
+                {
+                    PadRoute.Ready when session.HostPadSlot > 0 => $"{state.LocalControllerName} • P{session.HostPadSlot} confirmado no Windows do host",
+                    PadRoute.Disabled => "Controle detectado. Peça ao host para ativar o P2 sem vídeo.",
+                    PadRoute.PermissionDenied => "O host precisa permitir seu controle em Amigos.",
+                    PadRoute.Occupied => $"P{session.HostPadSlot} ocupado no host. Desative o controle no Parsec.",
+                    PadRoute.DriverError => "O host não conseguiu criar o controle. Confira o ViGEmBus no host.",
+                    PadRoute.Stale => "O host perdeu o sinal. Aguardando novos comandos.",
+                    _ => $"{state.LocalControllerName} detectado • aguardando confirmação do host"
+                }) :
+                state.HostSlotConflict ? $"P{state.RequestedHostSlot} indisponível. Desative o controle no Parsec e confira os outros controles." :
+                state.VirtualControllerReady || !string.IsNullOrEmpty(state.LastError) ? state.Status :
                 "Aguardando controle • clique em Detectar e enviar no outro PC.";
             bool clientRoleAvailable = disconnected || client;
             bool clientSettingsEnabled = clientRoleAvailable && !_diagnosticRunning;
-            bool hostRoutingEnabled = (disconnected || host) && !_diagnosticRunning;
+            bool lockedP2 = host && active && session.StreamConfig == null;
+            bool hostRoutingEnabled = (disconnected || host) && !_diagnosticRunning && !lockedP2;
+            int shownSlot = lockedP2 ? 2 : _tuning.HostPlayerSlot;
+            if (HostSlotComboBox.SelectedIndex != shownSlot && !_loading)
+            {
+                _loading = true;
+                try { HostSlotComboBox.SelectedIndex = shownSlot; }
+                finally { _loading = false; }
+            }
             bool hostActionsEnabled = host && !_diagnosticRunning;
 
             DiagnosticControllerButton.IsEnabled = clientRoleAvailable && !_diagnosticRunning;
@@ -840,9 +859,9 @@ namespace Multiverse.Views
             ResetTuningButton.IsEnabled = clientSettingsEnabled;
 
             HostSlotComboBox.IsEnabled = hostRoutingEnabled;
-            NextPlayerButton.IsEnabled = hostActionsEnabled;
-            PreviousPlayerButton.IsEnabled = hostActionsEnabled;
-            ClearSlotButton.IsEnabled = hostActionsEnabled;
+            NextPlayerButton.IsEnabled = hostActionsEnabled && !lockedP2;
+            PreviousPlayerButton.IsEnabled = hostActionsEnabled && !lockedP2;
+            ClearSlotButton.IsEnabled = hostActionsEnabled && !lockedP2;
             RebindButton.IsEnabled = hostActionsEnabled;
             NeutralizeButton.IsEnabled = hostActionsEnabled;
 
@@ -860,6 +879,10 @@ namespace Multiverse.Views
             {
                 RoleScopeHintTextBlock.Text =
                     "CLIENTE • fonte, remapeamento, deadzones, curvas e inversão são aplicados aqui antes do envio. Slot e ações ViGEm pertencem ao HOST.";
+            }
+            else if (lockedP2)
+            {
+                RoleScopeHintTextBlock.Text = "P2 fixo nesta sessão sem vídeo. O slot da transmissão normal foi preservado.";
             }
             else if (host)
             {

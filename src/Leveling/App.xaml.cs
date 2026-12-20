@@ -72,7 +72,7 @@ namespace Multiverse
                 int sessionTest = Array.IndexOf(command, "--session-loopback-test");
                 if (sessionTest >= 0 && sessionTest + 1 < command.Length)
                 {
-                    _ = SessionLoopbackSelfTest.RunAsync(command[sessionTest + 1], command.Contains("--host"));
+                    _ = SessionLoopbackSelfTest.RunAsync(command[sessionTest + 1], command.Contains("--host"), command.Contains("--test-virtual-p2"));
                     return;
                 }
                 int selfTest = Array.IndexOf(command, "--video-self-test");
@@ -82,7 +82,8 @@ namespace Multiverse
                     int seconds = durationIndex >= 0 && durationIndex + 1 < command.Length && int.TryParse(command[durationIndex + 1], out int parsed) ? parsed : 15;
                     int fpsIndex = Array.IndexOf(command, "--fps");
                     uint fps = fpsIndex >= 0 && fpsIndex + 1 < command.Length && uint.TryParse(command[fpsIndex + 1], out uint parsedFps) ? parsedFps : 60u;
-                    _ = VideoLocalSelfTest.RunAsync(command[selfTest + 1], command.Contains("--qhd"), seconds, fps, command.Contains("--exercise-presentation"));
+                    _ = VideoLocalSelfTest.RunAsync(command[selfTest + 1], command.Contains("--qhd"), seconds, fps,
+                        command.Contains("--exercise-presentation"), command.Contains("--high-fidelity"));
                     return;
                 }
                 _window = new MainWindow();

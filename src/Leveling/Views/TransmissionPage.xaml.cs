@@ -32,7 +32,8 @@ namespace Multiverse.Views
             var saved = _settings.GetStreamProfile();
             uint expectedBitrate = saved.MaxHeight == 1440 ? 35000u : saved.MaxHeight == 720 ? 10000u : 20000u;
             QualityPresetCombo.SelectedIndex = saved.Fps == 60 && saved.BitrateKbps == expectedBitrate
-                ? saved.MaxHeight == 1440 ? 2 : saved.MaxHeight == 720 ? 0 : 1 : 3;
+                ? saved.MaxHeight == 1440 ? 2 : saved.MaxHeight == 720 ? 0 :
+                    saved.Preset == 5 && saved.UltraLowLatency ? 3 : 1 : 4;
             SelectValue(ResolutionCombo, $"{saved.MaxHeight}p");
             SelectValue(FpsCombo, saved.Fps.ToString());
             SelectValue(BitrateCombo, saved.BitrateKbps.ToString(), $"{saved.BitrateKbps / 1000.0:0.#} Mbps");
@@ -139,10 +140,16 @@ namespace Multiverse.Views
             if (!_profileReady || _host.GetSnapshot().CanStop) return;
             string resolution = (QualityPresetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "1080p";
             if (resolution == "custom") return;
+            bool fidelity = resolution == "quality";
+            if (fidelity) resolution = "1080p";
+            SelectValue(NvencCombo, fidelity ? "5" : resolution == "1440p" ? "4" : "0");
+            LowLatencyToggle.IsOn = true;
             SelectValue(ResolutionCombo, resolution);
             SelectValue(FpsCombo, "60");
             SelectValue(BitrateCombo, resolution == "1440p" ? "35000" : resolution == "720p" ? "10000" : "20000");
-            ProfileHintText.Text = "Prévisualização do perfil. Clique em Salvar perfil para aplicar.";
+            ProfileHintText.Text = fidelity
+                ? "H.264 em duas passagens até 60 FPS. Se a GPU estiver no limite, use P4. Clique em Salvar perfil para aplicar."
+                : "Prévisualização do perfil. Clique em Salvar perfil para aplicar.";
         }
 
         private async void CheckNetworkButton_Click(object sender, RoutedEventArgs e)

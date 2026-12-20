@@ -13,7 +13,7 @@ namespace Multiverse.Services;
 // No remote session, friend authorization, or saved stream setting is changed.
 internal static class VideoLocalSelfTest
 {
-    internal static async Task RunAsync(string output, bool qhd, int seconds = 15, uint fps = 60, bool exercisePresentation = false)
+    internal static async Task RunAsync(string output, bool qhd, int seconds = 15, uint fps = 60, bool exercisePresentation = false, bool highFidelity = false)
     {
         NativeCaptureSession? capture = null;
         NativeNvdecPlayer? decoder = null;
@@ -56,12 +56,12 @@ internal static class VideoLocalSelfTest
             var opened = await Task.Run(() => NativeCoreService.OpenCapture(monitor.DeviceName));
             capture = opened.Session ?? throw new InvalidOperationException(opened.Error);
             var config = new EncoderConfig { Fps = fps, MaxWidth = qhd ? 2560u : 1920u,
-                MaxHeight = qhd ? 1440u : 1080u, BitrateKbps = 20000, Preset = 1, UltraLowLatency = true, LabInputMode = 10 };
+                MaxHeight = qhd ? 1440u : 1080u, BitrateKbps = 20000, Preset = highFidelity ? 5u : 1u, UltraLowLatency = true, LabInputMode = 10 };
             var started = await Task.Run(() => capture.StartEncoder(config));
             if (!started.Success) throw new InvalidOperationException(started.Message);
             var encoder = capture.GetEncoderStats() ?? throw new InvalidOperationException("No encoder stats");
             if (encoder.TargetFps != fps) throw new InvalidOperationException("Encoder FPS differs from requested target");
-            Log($"ENCODER actual={encoder.Width}x{encoder.Height} fps={encoder.TargetFps}");
+            Log($"ENCODER actual={encoder.Width}x{encoder.Height} fps={encoder.TargetFps} requestedP={config.Preset} {started.Message}");
             decoder = new NativeNvdecPlayer(encoder.Width, encoder.Height, () => capture.RequestIdr());
             decoder.Start();
             window = new RemoteSessionWindow(decoder);

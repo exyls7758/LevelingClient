@@ -43,8 +43,17 @@ namespace Multiverse.Services
         public string Message { get; init; } = "";
     }
 
+    internal enum PadRoute { Unknown, Disabled, PermissionDenied, Waiting, Ready, Occupied, DriverError, Stale }
+
+    internal readonly record struct PadSession(int SessionGeneration, RemoteSessionRole Role,
+        RemoteStreamConfig? StreamConfig, bool RemoteInputAllowed, bool RecentGamepad)
+    {
+        public bool Connected => Role != RemoteSessionRole.None;
+    }
+
     internal sealed class RemoteGamepadPacket
     {
+        public int SessionGeneration { get; init; }
         public bool Connected { get; init; }
         public int UserIndex { get; init; } = -1;
         public uint PacketNumber { get; init; }
@@ -104,6 +113,8 @@ namespace Multiverse.Services
         public double RemoteCursorY { get; init; }
 
         public bool RemoteGamepadConnected { get; init; }
+        public PadRoute HostPadRoute { get; init; }
+        public int HostPadSlot { get; init; }
         public long RemoteGamepadPackets { get; init; }
         public double RemoteGamepadAgeMs { get; init; }
 
@@ -362,6 +373,10 @@ namespace Multiverse.Services
         private double _remoteCursorY;
 
         private bool _remoteGamepadConnected;
+        private PadRoute _hostPadRoute;
+        private int _hostPadSlot;
+        private long _hostPadRouteAt;
+        private long _lastInactiveReply;
         private long _remoteGamepadPackets;
         private long _lastRemoteGamepadAt;
 
@@ -1884,6 +1899,7 @@ namespace Multiverse.Services
                 _remoteCursorX = 0;
                 _remoteCursorY = 0;
                 _remoteGamepadConnected = false;
+                _hostPadRouteAt = _lastInactiveReply = 0;
                 _remoteGamepadPackets = 0;
                 _lastRemoteGamepadAt = 0;
 
@@ -2183,8 +2199,19 @@ namespace Multiverse.Services
                             break;
 
                         case "gamepad":
-                            HandleGamepad(
-                                message);
+                            HandleGamepad(message, generation);
+                            break;
+
+                        case "padroute":
+                            lock (_sync)
+                            {
+                                if (_sessionGeneration != generation || _role != RemoteSessionRole.Client ||
+                                    _streamConfig != null || message.Sequence < 1 || message.Sequence > (int)PadRoute.Stale)
+                                    break;
+                                _hostPadRoute = (PadRoute)message.Sequence;
+                                _hostPadSlot = Math.Clamp(message.GamepadUserIndex, 0, 4);
+                                _hostPadRouteAt = Environment.TickCount64;
+                            }
                             break;
 
                         case "bye":
@@ -2916,12 +2943,29 @@ namespace Multiverse.Services
             return Task.CompletedTask;
         }
 
-        private void HandleGamepad(
-            ControlEnvelope message)
+        internal bool ReportPadRoute(int generation, PadRoute route, int slot)
         {
             lock (_sync)
             {
-                if (_role != RemoteSessionRole.Host) return;
+                if (_role != RemoteSessionRole.Host || _streamConfig != null) return false;
+                return TrySendCriticalForSession(new ControlEnvelope
+                {
+                    Type = "padroute", Sequence = (long)route, GamepadUserIndex = Math.Clamp(slot, 0, 4)
+                }, generation);
+            }
+        }
+
+        private void HandleGamepad(ControlEnvelope message, int generation)
+        {
+            lock (_sync)
+            {
+                if (_role != RemoteSessionRole.Host || generation != _sessionGeneration) return;
+                if (_streamConfig == null && (!_remoteInputAllowed || !RemoteGamepadService.IsValueCreated) &&
+                    Environment.TickCount64 - _lastInactiveReply >= 1000)
+                {
+                    _lastInactiveReply = Environment.TickCount64;
+                    ReportPadRoute(generation, _remoteInputAllowed ? PadRoute.Disabled : PadRoute.PermissionDenied, 0);
+                }
                 if (!_remoteInputAllowed)
                 {
                     _remoteGamepadConnected = false;
@@ -2934,6 +2978,7 @@ namespace Multiverse.Services
                 new()
                 {
                     Connected = message.GamepadConnected,
+                    SessionGeneration = generation,
                     UserIndex = message.GamepadUserIndex,
                     PacketNumber = message.GamepadPacketNumber,
                     Buttons = message.GamepadButtons,
@@ -2948,6 +2993,7 @@ namespace Multiverse.Services
 
             lock (_sync)
             {
+                if (_sessionGeneration != generation) return;
                 _remoteGamepadConnected =
                     packet.Connected;
                 _remoteGamepadPackets++;
@@ -3215,6 +3261,19 @@ namespace Multiverse.Services
             }
         }
 
+        // The 250 Hz input loop must not enumerate network adapters, resolve
+        // addresses or build UI telemetry while holding the session lock.
+        internal PadSession GetPadSession()
+        {
+            lock (_sync)
+            {
+                var role = _activeTcp != null && _sessionCancel?.IsCancellationRequested == false
+                    ? _role : RemoteSessionRole.None;
+                return new PadSession(_sessionGeneration, role, _streamConfig, _remoteInputAllowed,
+                    _remoteGamepadConnected && Environment.TickCount64 - _lastRemoteGamepadAt < 1000);
+            }
+        }
+
         public RemoteSessionSnapshot GetSnapshot()
         {
             lock (_sync)
@@ -3323,6 +3382,10 @@ namespace Multiverse.Services
 
                     RemoteGamepadConnected =
                         _remoteGamepadConnected,
+                    HostPadRoute = _role == RemoteSessionRole.Client && _streamConfig == null &&
+                        _hostPadRouteAt != 0 && Environment.TickCount64 - _hostPadRouteAt < 3000
+                        ? _hostPadRoute : PadRoute.Unknown,
+                    HostPadSlot = _hostPadSlot,
 
                     RemoteGamepadPackets =
                         _remoteGamepadPackets,

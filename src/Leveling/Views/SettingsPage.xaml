@@ -145,12 +145,15 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="NVENC" Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                <ComboBox x:Name="PresetComboBox" tips:LevelingInfoToolTip.Text="Controla o equilíbrio do NVENC entre desempenho e qualidade. P1 é mais leve; P3/P4 podem melhorar a imagem, mas aumentam o trabalho da GPU." Grid.Column="1">
+                                <ComboBox x:Name="PresetComboBox" tips:LevelingInfoToolTip.Text="P1 é mais leve. Até 60 FPS, P4 usa uma análise reduzida e P5 a P7 fazem duas passagens em resolução completa. P6 e P7 podem exigir mais da GPU." Grid.Column="1">
                                     <ComboBoxItem Content="Automático" Tag="0"/>
                                     <ComboBoxItem Content="P1 • mais leve" Tag="1"/>
                                     <ComboBoxItem Content="P2 • equilibrado" Tag="2"/>
                                     <ComboBoxItem Content="P3 • mais qualidade" Tag="3"/>
-                                    <ComboBoxItem Content="P4 • máxima qualidade" Tag="4"/>
+                                    <ComboBoxItem Content="P4 • qualidade" Tag="4"/>
+                                    <ComboBoxItem Content="P5 • alta fidelidade" Tag="5"/>
+                                    <ComboBoxItem Content="P6" Tag="6"/>
+                                    <ComboBoxItem Content="P7" Tag="7"/>
                                 </ComboBox>
                             </Grid>
                             <ToggleSwitch x:Name="UltraLowLatencyToggle" tips:LevelingInfoToolTip.Text="Prioriza o menor atraso possível no encoder. É o modo recomendado para jogos remotos e evita acumular frames antes do envio." Header="Baixa latência do encoder" OnContent="Ativa" OffContent="Desativada"/>

@@ -232,10 +232,10 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0)
         1.16438356);
 
     float U =
-        c.x - 0.5;
+        c.x - (128.0 / 255.0);
 
     float V =
-        c.y - 0.5;
+        c.y - (128.0 / 255.0);
 
     float3 rgb;
 

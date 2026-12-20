@@ -802,6 +802,28 @@ namespace
         }
 
         NVENCSTATUS Start(
+            ID3D11Device* device, std::uint32_t sourceWidth, std::uint32_t sourceHeight,
+            std::uint32_t width, std::uint32_t height, std::uint32_t fps,
+            std::uint32_t bitrateKbps, std::uint32_t preset, bool ultraLowLatency,
+            std::uint32_t labInputMode, std::shared_ptr<SharedEncodedPacketQueue> queue)
+        {
+            const auto requested = std::min(preset, 7u);
+            auto result = StartConfigured(device, sourceWidth, sourceHeight, width, height,
+                fps, bitrateKbps, requested, ultraLowLatency, labInputMode, queue, true);
+            // Some older encoders reject multipass/preset combinations. Reopen
+            // a clean NVENC session with the legacy P4 configuration only then.
+            if (requested >= 4 && (requested > 4 || fps <= 60) &&
+                (result == NV_ENC_ERR_UNSUPPORTED_PARAM || result == NV_ENC_ERR_INVALID_PARAM ||
+                 result == NV_ENC_ERR_INVALID_CALL || result == NV_ENC_ERR_UNIMPLEMENTED))
+            {
+                result = StartConfigured(device, sourceWidth, sourceHeight, width, height,
+                    fps, bitrateKbps, 4u, ultraLowLatency, labInputMode, queue, false);
+            }
+            return result;
+        }
+
+    private:
+        NVENCSTATUS StartConfigured(
             ID3D11Device* device,
             std::uint32_t sourceWidth,
             std::uint32_t sourceHeight,
@@ -812,7 +834,7 @@ namespace
             std::uint32_t preset,
             bool ultraLowLatency,
             std::uint32_t labInputMode,
-            std::shared_ptr<SharedEncodedPacketQueue> packetQueue)
+            std::shared_ptr<SharedEncodedPacketQueue> packetQueue, bool allowQuality)
         {
             Stop();
 
@@ -969,7 +991,7 @@ namespace
                     : std::clamp<std::uint32_t>(
                         preset,
                         1,
-                        4);
+                        7);
 
             GUID presetGuid =
                 NV_ENC_PRESET_P2_GUID;
@@ -990,6 +1012,10 @@ namespace
                 presetGuid =
                     NV_ENC_PRESET_P4_GUID;
                 break;
+
+            case 5: presetGuid = NV_ENC_PRESET_P5_GUID; break;
+            case 6: presetGuid = NV_ENC_PRESET_P6_GUID; break;
+            case 7: presetGuid = NV_ENC_PRESET_P7_GUID; break;
 
             default:
                 presetGuid =
@@ -1076,15 +1102,13 @@ namespace
             rc.maxBitRate =
                 bitrateBps;
 
-            // Buffer de aproximadamente 1 frame:
-            // baixa latência e resposta rápida ao bitrate alvo.
-            rc.vbvBufferSize =
-                std::max<std::uint32_t>(
-                    1,
-                    bitrateBps /
-                    std::max<std::uint32_t>(
-                        fps,
-                        1));
+            // Both passes analyse the same picture. No future frame is queued.
+            // Give complex pictures some headroom without large bursts at high bitrates.
+            const bool quality = allowQuality && effectivePreset >= 4 && fps <= 60;
+            rc.multiPass = !quality ? NV_ENC_MULTI_PASS_DISABLED :
+                effectivePreset == 4 ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
+                                       NV_ENC_TWO_PASS_FULL_RESOLUTION;
+            rc.vbvBufferSize = VbvBits(bitrateBps, fps, quality);
 
             rc.vbvInitialDelay =
                 rc.vbvBufferSize;
@@ -1099,8 +1123,6 @@ namespace
             rc.enableNonRefP = 1;
 
             rc.enableTemporalAQ = 0;
-            rc.multiPass =
-                NV_ENC_MULTI_PASS_DISABLED;
 
             // Streaming interativo prioriza estabilidade sob 95-100% de
             // carga 3D. AQ usa CUDA internamente no NVENC; mantenha-o OFF.
@@ -1114,6 +1136,18 @@ namespace
                 recoveryGop;
 
             h264.repeatSPSPPS = 1;
+
+            if (m_requestedInputMode == LAB_MODE_EXTERNAL_ARGB || m_requestedInputMode == LAB_MODE_ARGB_SCALE)
+            {
+                auto& vui = h264.h264VUIParameters;
+                vui.videoSignalTypePresentFlag = 1;
+                vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
+                vui.videoFullRangeFlag = 0;
+                vui.colourDescriptionPresentFlag = 1;
+                vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+                vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
+                vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+            }
 
             // Evita SEIs/AUDs que não ajudam o nosso stream interativo.
 
@@ -1345,6 +1379,19 @@ namespace
             return NV_ENC_SUCCESS;
         }
 
+        static std::uint32_t VbvBits(std::uint32_t bps, std::uint32_t fps, bool quality)
+        {
+            const auto rate = std::max(1u, fps);
+            const auto frame = std::max(1u, bps / rate);
+            return quality ? frame + std::min(frame, 35000000u / rate) : frame;
+        }
+
+    public:
+        bool UsesMultipass() const noexcept
+        {
+            return m_config.rcParams.multiPass != NV_ENC_MULTI_PASS_DISABLED;
+        }
+
         NVENCSTATUS ReconfigureBitrate(
             std::uint32_t bitrateKbps)
         {
@@ -1383,13 +1430,7 @@ namespace
             rc.maxBitRate =
                 bitrateBps;
 
-            rc.vbvBufferSize =
-                std::max<std::uint32_t>(
-                    1u,
-                    bitrateBps /
-                    std::max<std::uint32_t>(
-                        1u,
-                        m_fps));
+            rc.vbvBufferSize = VbvBits(bitrateBps, m_fps, UsesMultipass());
 
             rc.vbvInitialDelay =
                 rc.vbvBufferSize;
@@ -4740,7 +4781,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
             const std::uint32_t preset =
                 std::min<std::uint32_t>(
                     config.Preset,
-                    4);
+                    7);
 
             auto encoder =
                 std::make_unique<AsyncNvencD3D11>();
@@ -4807,6 +4848,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
 
             const auto effectivePreset =
                 encoder->EffectivePreset();
+            const bool multipass = encoder->UsesMultipass();
             const bool nv12Preprocess =
                 encoder->UsesNv12Preprocess();
             const std::wstring inputDiagnostic =
@@ -5068,6 +5110,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
             SetEncoderMessage(
                 pipelineLabel +
                 std::to_wstring(effectivePreset) +
+                (multipass ? L", H.264 2 passagens" : L", H.264 1 passagem") +
                 L", " + ringLabel +
                 L", resolução de stream " +
                 std::to_wstring(width) + L"x" + std::to_wstring(height) +

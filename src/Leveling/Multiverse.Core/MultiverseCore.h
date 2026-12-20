@@ -35,7 +35,7 @@ struct MV_EncoderConfig
     std::uint32_t Fps;
 
     // 0 = Auto (P1 em 120+ FPS, P2 abaixo)
-    // 1=P1, 2=P2, 3=P3, 4=P4
+    // 1..7 = NVENC P1..P7. P4+ uses two passes up to 60 FPS.
     std::uint32_t Preset;
 
     // 1=Ultra Low Latency, 0=Low Latency
