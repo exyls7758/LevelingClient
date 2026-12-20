@@ -12,6 +12,7 @@ namespace Multiverse.Services
         public uint BitrateKbps { get; init; } = 20_000;
         public uint Preset { get; init; }
         public bool UltraLowLatency { get; init; } = true;
+        public bool PreferHevc { get; init; } = true;
         public uint PipelineMode { get; init; } = 10;
         public string MonitorDeviceName { get; init; } = "";
     }
@@ -38,6 +39,7 @@ namespace Multiverse.Services
             "Multiverse.Encoder.BitrateKbps";
         public const string StreamPresetKey =
             "Multiverse.Encoder.Preset";
+        public const string StreamPreferHevcKey = "Multiverse.Encoder.PreferHevc";
         public const string StreamUltraLowLatencyKey =
             "Multiverse.Encoder.Tuning";
         public const string StreamPipelineModeKey =
@@ -262,6 +264,7 @@ namespace Multiverse.Services
                 BitrateKbps = bitrateKbps,
                 Preset = preset,
                 UltraLowLatency = ultraLowLatency,
+                PreferHevc = GetBool(StreamPreferHevcKey, true),
                 PipelineMode = pipelineMode,
                 MonitorDeviceName = GetString(MonitorDeviceNameKey, "")
             };
@@ -355,6 +358,7 @@ namespace Multiverse.Services
                 StreamBitrateKbpsKey,
                 StreamPresetKey,
                 StreamUltraLowLatencyKey,
+                StreamPreferHevcKey,
                 StreamPipelineModeKey,
                 LegacyStreamPipelineModeKey,
                 MonitorDeviceNameKey,

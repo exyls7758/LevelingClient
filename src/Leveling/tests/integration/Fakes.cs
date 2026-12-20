@@ -168,6 +168,7 @@ internal sealed class NativeCaptureSession : IDisposable
         Fps = c.Fps,
         BitrateKbps = c.BitrateKbps,
         Preset = c.Preset,
+        Hevc = c.Hevc,
         UltraLowLatency = c.UltraLowLatency,
         MaxWidth = c.MaxWidth,
         MaxHeight = c.MaxHeight,
@@ -187,6 +188,7 @@ internal sealed class CapturePipelineStats
 
 internal sealed class EncoderConfig
 {
+    public bool Hevc { get; set; }
     public uint BitrateKbps { get; set; } = 50_000;
     public uint Fps { get; set; } = 60;
     public uint Preset { get; set; }
@@ -250,6 +252,7 @@ internal enum RemoteSessionRole { None, Host, Client }
 
 internal sealed class RemoteStreamConfig
 {
+    public bool Hevc { get; init; }
     public uint Width { get; set; }
     public uint Height { get; set; }
     public uint Fps { get; set; }
@@ -260,6 +263,7 @@ internal sealed class RemoteStreamConfig
 
 internal sealed class RemoteSessionSnapshot
 {
+    public bool RemoteAcceptHevc { get; set; }
     public bool Connected { get; set; }
     public int SessionGeneration { get; set; }
     public RemoteSessionRole Role { get; set; }
@@ -286,6 +290,7 @@ internal sealed class RemoteSessionService
     private CancellationTokenSource _sessionToken = new();
     private long _nextStreamGeneration = 1;
     internal bool VideoReady { get; set; } = true;
+    internal bool RejectHevc { get; set; }
     internal int StreamConfigPublishes { get; private set; }
     internal int StreamStoppedPublishes { get; private set; }
     internal int SenderRecoveryResults { get; private set; }
@@ -303,6 +308,7 @@ internal sealed class RemoteSessionService
         _sessionToken = new CancellationTokenSource();
         _nextStreamGeneration = 1;
         VideoReady = true;
+        RejectHevc = false;
         StreamConfigPublishes = 0;
         StreamStoppedPublishes = 0;
         SenderRecoveryResults = 0;
@@ -352,13 +358,14 @@ internal sealed class RemoteSessionService
         Snapshot.StreamConfig?.Generation == streamGeneration;
 
     public Task<long> PublishStreamConfigAsync(uint width, uint height, uint fps, uint bitrate,
-        int expectedSessionGeneration = 0)
+        int expectedSessionGeneration = 0, bool hevc = false)
     {
         if (expectedSessionGeneration != 0 && Snapshot.SessionGeneration != expectedSessionGeneration)
             return Task.FromResult(0L);
         long generation = ++_nextStreamGeneration;
         Snapshot.StreamConfig = new RemoteStreamConfig
         {
+            Hevc = hevc,
             Width = width,
             Height = height,
             Fps = fps,
@@ -372,7 +379,7 @@ internal sealed class RemoteSessionService
 
     public Task<bool> WaitForRemoteVideoReadyAsync(long streamGeneration, int sessionGeneration,
         TimeSpan timeout, CancellationToken token) =>
-        Task.FromResult(VideoReady && !token.IsCancellationRequested &&
+        Task.FromResult(VideoReady && !(RejectHevc && Snapshot.StreamConfig?.Hevc == true) && !token.IsCancellationRequested &&
             IsCurrentVideoStream(streamGeneration, sessionGeneration, RemoteSessionRole.Host));
 
     public string GetVideoStartupFailure(long streamGeneration, int sessionGeneration) => "";
@@ -443,6 +450,7 @@ internal sealed class RemoteStreamingRuntime
 
 internal sealed class MultiverseStreamProfile
 {
+    public bool PreferHevc { get; init; } = true;
     public uint MaxWidth { get; init; } = 1920;
     public uint MaxHeight { get; init; } = 1080;
     public uint Fps { get; init; } = 60;

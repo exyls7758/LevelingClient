@@ -6,6 +6,10 @@ internal static class HostVideoPipelineControllerIntegrationTests
 {
     internal static IEnumerable<(string Name, Func<Task> Test)> Cases()
     {
+        yield return ("hevc_negotiation_respects_peer_preference_and_fps", CodecSelectionAsync);
+        yield return ("hevc_client_refusal_rotates_wire_before_avc_sender", () => CodecFallbackAsync(false));
+        yield return ("hevc_encoder_error_falls_back_before_publication", () => CodecFallbackAsync(true));
+        yield return ("hevc_no_decode_requires_fresh_complete_frames_and_current_stream", CodecNoDecodeAsync);
         yield return ("rapid_reconnect_same_endpoint_rotates_sender_without_restarting_capture", SameEndpointReconnectAsync);
         yield return ("video_ready_timeout_clears_remote_stream_and_allows_retry", BootstrapFailureRetryAsync);
         yield return ("twenty_start_stop_cycles_release_every_encoder_and_sender", TwentyStartStopCyclesAsync);
@@ -17,6 +21,74 @@ internal static class HostVideoPipelineControllerIntegrationTests
         yield return ("encoder_start_failure_rolls_back_capture_and_returns_to_stopped", StartFailureRollsBackAsync);
         yield return ("qhd_profile_reaches_native_encoder", QhdProfileAsync);
         yield return ("hung_capture_disposal_releases_gate_but_retains_ownership", HungCaptureDisposeAsync);
+    }
+
+    private static async Task CodecSelectionAsync()
+    {
+        foreach (var (supported, prefer, fps, expected) in new[] {
+            (true, true, 60u, true), (false, true, 60u, false), (true, false, 60u, false),
+            (true, true, 30u, true), (true, true, 90u, false) })
+        {
+            FakeEnvironment.Reset();
+            using var controller = NewController();
+            var session = RemoteSessionService.Instance;
+            session.Snapshot.RemoteAcceptHevc = supported;
+            MultiverseSettingsService.Instance.Profile = new() { PreferHevc = prefer, Fps = fps };
+            Check(await controller.StartAsync(), "codec start failed");
+            Check(NativeCoreService.Captures.Single().LastConfig?.Hevc == expected &&
+                session.Snapshot.StreamConfig?.Hevc == expected && session.StreamConfigPublishes == 1,
+                "encoder and wire codec disagree");
+            await controller.StopAsync();
+        }
+    }
+
+    private static async Task CodecNoDecodeAsync()
+    {
+        FakeEnvironment.Reset();
+        using var controller = NewController();
+        var session = RemoteSessionService.Instance;
+        var s = session.Snapshot;
+        s.RemoteAcceptHevc = true;
+        Check(await controller.StartAsync(), "HEVC start failed");
+        var id = new PipelineIdentity(s.SessionGeneration, s.StreamConfig!.Generation,
+            session.GetVideoSessionToken(s.SessionGeneration));
+        s.RemoteDecodedFrames = s.RemotePresentedFrames = 0;
+        s.RemoteCompleteFrames = 120;
+        s.RemoteTelemetryAgeMs = 4000;
+        Check(!await controller.RetryUndecodableHevcAsync(id), "stale telemetry triggered fallback");
+        s.RemoteTelemetryAgeMs = 10;
+        s.RemoteCompleteFrames = 119;
+        Check(!await controller.RetryUndecodableHevcAsync(id), "premature fallback");
+        s.RemoteCompleteFrames = 120;
+        Check(await controller.RetryUndecodableHevcAsync(id), "failed to switch to AVC after READY");
+        Check(s.StreamConfig?.Hevc == false && s.StreamConfig.Generation != id.StreamGeneration &&
+            RemoteHostVideoTransport.MaxActiveSenders == 1, "invalid sender transition");
+        Check(!await controller.RetryUndecodableHevcAsync(id), "old sample triggered fallback");
+        await controller.StopAsync();
+    }
+
+    private static async Task CodecFallbackAsync(bool encoderError)
+    {
+        FakeEnvironment.Reset();
+        using var controller = NewController();
+        var session = RemoteSessionService.Instance;
+        session.Snapshot.RemoteAcceptHevc = true;
+        session.RejectHevc = !encoderError;
+        var capture = FakeEnvironment.NewCapture();
+        NativeCoreService.OpenCaptureFactory = _ => new() { Session = capture };
+        capture.StartEncoderOverride = config =>
+        {
+            Check(!capture.EncoderStats.Running, "overlapping encoders");
+            return new() { HResult = encoderError && config.Hevc ? -1 : 0 };
+        };
+        Check(await controller.StartAsync(), "fallback failed");
+        Check(capture.StartEncoderCalls == 2 && capture.StopEncoderCalls == 1 &&
+            capture.LastConfig?.Hevc == false && session.Snapshot.StreamConfig?.Hevc == false,
+            "expected one clean AVC retry");
+        Check(session.StreamConfigPublishes == (encoderError ? 1 : 2) &&
+            RemoteHostVideoTransport.CreatedCount == 1, "sender before READY or stale wire");
+        await controller.StopAsync();
+        Check(NativeCoreService.ActiveEncoders == 0, "encoder leaked");
     }
 
     private static async Task SameEndpointReconnectAsync()

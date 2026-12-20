@@ -52,6 +52,13 @@ internal sealed partial class HostVideoPipelineController
         }
         if (_recoveryWork.TryTakeCompleted(out Task<bool>? done))
             _ = done!.Exception; // Observe unexpected failures without killing watchdog.
+        if (HevcFailedToDecode(s) && _pipeline.State != HostPipelineState.FAULTED)
+        {
+            var id = new PipelineIdentity(s.SessionGeneration, s.StreamConfig!.Generation,
+                _session.GetVideoSessionToken(s.SessionGeneration));
+            _recoveryWork.TryStart(() => RetryUndecodableHevcAsync(id), Environment.TickCount64);
+            return;
+        }
         var evidence = new EncoderStallEvidence(Environment.TickCount64, s.SessionGeneration,
             s.StreamConfig?.Generation ?? 0, s.Connected && s.Role == RemoteSessionRole.Host && _armed,
             (long)c.BackendFramesArrived, (long)c.BackendFramesPublished, c.BackendLastCallbackAgoMs,
@@ -61,6 +68,41 @@ internal sealed partial class HostVideoPipelineController
         _confirmedEvidence = evidence;
         RecordRecovery("ENCODER_STALL_CONFIRMED", e.LastStatus);
         _recoveryWork.TryStart(() => RecoverHostPipelineAsync(evidence.Session, evidence.Stream), evidence.Now);
+    }
+
+    // Some drivers accept the format but fail to decode the first sequence.
+    // Require fresh feedback and two seconds' worth of complete frames. A
+    // slow link, minimized window or stale sample must not trigger a switch.
+    private static bool HevcFailedToDecode(RemoteSessionSnapshot s) =>
+        s.Connected && s.Role == RemoteSessionRole.Host && s.StreamConfig is { Hevc: true } stream &&
+        s.RemoteTelemetryAgeMs is >= 0 and < 1500 && s.RemoteCompleteFrames >= 2L * stream.Fps &&
+        s.RemoteDecodedFrames == 0 && s.RemotePresentedFrames == 0;
+
+    internal async Task<bool> RetryUndecodableHevcAsync(PipelineIdentity id)
+    {
+        try { await _gate.WaitAsync(id.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return false; }
+        try
+        {
+            if (!_armed || !_ownsCapture || !UsingHevc || _recoveryRequiresManualStop ||
+                !((IHostPipelineRecoveryDriver)this).IsCurrent(id) ||
+                !HevcFailedToDecode(_session.GetSnapshot())) return false;
+            _hevcRejectedSession = id.SessionGeneration;
+            RecordRecovery("HEVC_NO_DECODE_FALLBACK", 0);
+            StopCurrentTransport();
+            await AttachRemoteTransportCoreAsync(id).ConfigureAwait(false);
+            RaiseStateChangedSafely();
+            return !UsingHevc && _transport?.Running == true;
+        }
+        catch (Exception ex)
+        {
+            StartupDiagnostics.RecordException("HEVC_FALLBACK_FAILED", ex);
+            await AbortVideoBootstrapAsync(id.SessionGeneration).ConfigureAwait(false);
+            if (!_recoveryRequiresManualStop) _lastError = ex.Message;
+            RaiseStateChangedSafely();
+            return false;
+        }
+        finally { _gate.Release(); }
     }
 
     bool IHostPipelineRecoveryDriver.IsCurrent(PipelineIdentity id) => !_disposed &&
@@ -103,7 +145,7 @@ internal sealed partial class HostVideoPipelineController
     }
     Task IHostPipelineRecoveryDriver.StopSenderAsync() { StopCurrentTransport(); return Task.CompletedTask; }
     Task IHostPipelineRecoveryDriver.StopEncoderAsync() => StopCurrentEncoderAsync();
-    Task IHostPipelineRecoveryDriver.StartEncoderAsync()
+    async Task IHostPipelineRecoveryDriver.StartEncoderAsync()
     {
         if (_capture is not null || _encoderStopTask is not null || _captureDisposeTask is not null || _recoveryConfig is null || _recoveryMonitor is null)
             throw new InvalidOperationException("Encoder anterior sem parada confirmada ou configuração indisponível.");
@@ -111,10 +153,9 @@ internal sealed partial class HostVideoPipelineController
         _capture = open.Session ?? throw new InvalidOperationException(open.Error ?? "Capture open failed");
         _ownsCapture = true; _activeEncoderConfig = CopyConfig(_recoveryConfig); _activeMonitor = _recoveryMonitor;
         _monitorDeviceName = _recoveryMonitor.DeviceName;
-        var start = _capture.StartEncoder(_activeEncoderConfig);
-        if (!start.Success) throw new InvalidOperationException(start.Message);
+        await StartConfiguredEncoderAsync(_capture, _activeEncoderConfig, _session.GetSnapshot().SessionGeneration)
+            .ConfigureAwait(false);
         Runtime.UpdateCapture(_capture, true);
-        return Task.CompletedTask;
     }
     async Task<PipelineIdentity> IHostPipelineRecoveryDriver.StartSenderAsync(PipelineIdentity id, bool newGeneration)
     {
@@ -170,6 +211,6 @@ internal sealed partial class HostVideoPipelineController
     }
     private void RecordRecovery(string name, int status) => ((IHostPipelineRecoveryDriver)this).Record(name,
         _pipeline.State, _pipeline.State, CurrentIdentity(), _pipeline.Attempts, name, status);
-    private static EncoderConfig CopyConfig(EncoderConfig c) => new() { Fps = c.Fps, BitrateKbps = c.BitrateKbps,
+    private static EncoderConfig CopyConfig(EncoderConfig c) => new() { Hevc = c.Hevc, Fps = c.Fps, BitrateKbps = c.BitrateKbps,
         Preset = c.Preset, UltraLowLatency = c.UltraLowLatency, MaxWidth = c.MaxWidth, MaxHeight = c.MaxHeight, LabInputMode = c.LabInputMode };
 }

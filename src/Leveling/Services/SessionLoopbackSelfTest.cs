@@ -66,7 +66,7 @@ internal static class SessionLoopbackSelfTest
                 var flags = BindingFlags.Instance | BindingFlags.NonPublic;
                 int generation = (int)typeof(RemoteSessionService).GetMethod("ActivateSession", flags)!.Invoke(session,
                     new object[] { tcp, reader, writer, host ? RemoteSessionRole.Host : RemoteSessionRole.Client,
-                        "loopback", "Diagnostic", new IPEndPoint(IPAddress.Loopback, udpPort), "", true, false })!;
+                        "loopback", "Diagnostic", new IPEndPoint(IPAddress.Loopback, udpPort), "", true, false, host })!;
                 var control = (Task)typeof(RemoteSessionService).GetMethod("ControlLoopAsync", flags)!.Invoke(session,
                     new object[] { generation, session.GetVideoSessionToken(generation) })!;
                 if (testVirtualP2)
@@ -143,10 +143,11 @@ internal static class SessionLoopbackSelfTest
                 {
                     if (host)
                     {
-                        long id = await session.PublishStreamConfigAsync(1920, 1080, 60, 20000, generation);
+                        long id = await session.PublishStreamConfigAsync(1920, 1080, 60, 20000, generation, hevc: run == 1);
                         if (!await session.WaitForRemoteVideoReadyAsync(id, generation, TimeSpan.FromSeconds(5), timeout.Token))
                             throw new Exception("VIDEO READY timeout");
                         var config = session.GetStreamConfig()!;
+                        if (config.Hevc != (run == 1)) throw new Exception("Host codec mismatch");
                         if (config.WireStreamId == 0) throw new Exception("Negotiated wire identity lost");
                         using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
                         for (ulong frame=1; frame<=3; frame++)
@@ -168,6 +169,7 @@ internal static class SessionLoopbackSelfTest
                     {
                         await Until(() => session.GetStreamConfig() is not null);
                         var config = session.GetStreamConfig()!;
+                        if (config.Hevc != (run == 1)) throw new Exception("Client codec mismatch");
                         using var receiver = new VideoUdpReceiver(IPAddress.Loopback, udpPort, false, IPAddress.Loopback, config.WireStreamId);
                         int frames=0;
                         receiver.FrameCompleted += frame => {

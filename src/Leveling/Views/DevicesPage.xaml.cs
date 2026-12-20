@@ -2954,7 +2954,7 @@ namespace Multiverse.Views
                     loopbackWidth,
                     loopbackHeight,
                     () => HostTransmissionService.Instance.TryRequestIdr(_capture),
-                    headlessOutput: _loopbackHeadless);
+                    headlessOutput: _loopbackHeadless, hevc: HostTransmissionService.Instance.UsingHevc);
 
             _decoder.Start();
 
@@ -2989,8 +2989,8 @@ namespace Multiverse.Views
 
             TransportStatusTextBlock.Text =
                 _loopbackHeadless
-                    ? "Loopback HEADLESS ativo: H.264 → UDP → reassembly → NVDEC, sem D3D11/Present/DWM."
-                    : "Loopback VISUAL ativo: H.264 → UDP → reassembly → NVDEC → D3D11.";
+                    ? "Loopback sem exibição • NVENC → UDP → NVDEC"
+                    : "Loopback visual • NVENC → UDP → NVDEC → D3D11";
 
             DecoderStatusTextBlock.Text =
                 _loopbackHeadless
@@ -3038,7 +3038,7 @@ namespace Multiverse.Views
                 _remoteSession.GetSnapshot();
 
             TransportStatusTextBlock.Text =
-                $"Transmitindo H.264 para {session.RemoteName} • " +
+                $"Transmitindo {session.StreamConfig?.Codec} para {session.RemoteName} • " +
                 $"{remote.Address}:{remote.Port}.";
 
             DecoderStatusTextBlock.Text =

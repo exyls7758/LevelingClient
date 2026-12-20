@@ -145,7 +145,8 @@ namespace Multiverse.Services
             uint width,
             uint height,
             Action? requestIdr = null,
-            bool headlessOutput = false)
+            bool headlessOutput = false,
+            bool hevc = false)
         {
             _requestIdr =
                 requestIdr;
@@ -157,7 +158,7 @@ namespace Multiverse.Services
                 NativeCoreService.OpenNvdec(
                     width,
                     height,
-                    previewMaxWidth: 480);
+                    previewMaxWidth: 480, hevc: hevc);
 
             if (!open.Success ||
                 open.Session is null)

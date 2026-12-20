@@ -1,8 +1,8 @@
-# Leveling 11.75.1-rc.13
+# Leveling 11.75.1-rc.14
 
-Em Transmissão, escolha **Alta fidelidade** e salve para usar 1080p a 60 FPS, 20 Mbps e NVENC P5. Se precisar de mais folga na GPU, use P4. O Leveling preserva o perfil salvo ao atualizar.
+Atualizem os dois PCs. Em **Transmissão**, escolha **H.265 automático** e clique em **Salvar perfil** para usar 1080p, 60 FPS, 20 Mbps e NVENC P4. O codec negociado aparece na mesma aba durante a sessão.
 
-- P5, P6 e P7 agora chegam ao encoder. Até 60 FPS, o P4 usa uma primeira passagem reduzida e P5 a P7 analisam o quadro em resolução completa. Mantivemos H.264 sem quadros B.
-- Ajustamos as cores BT.709 e a reprodução de tons neutros no cliente NVIDIA.
-- Em Controle, **Ativar P2 sem vídeo** fixa o segundo slot só nesta sessão. O Leveling centraliza a reserva de P1, verifica a resposta no Windows e avisa o cliente sobre confirmação, conflito ou falta de permissão.
-- Atualizem os dois PCs. Com o controle desativado no Parsec, conectem no Leveling e ativem o P2 no host e **Detectar e enviar** no cliente antes de abrir o jogo. A atribuição final de jogadores depende do jogo.
+- H.265 por hardware até 60 FPS com NVENC no host e NVDEC compatível no cliente. A opção **Preferir H.265** começa ligada. Os valores de resolução, FPS e bitrate já salvos são mantidos.
+- O vídeo usa HEVC Main de 8 bits, sem quadros B nem espera por quadros futuros. A qualidade e a latência dependem da cena, das GPUs e da rede.
+- Clientes antigos, o decoder do Windows e perfis acima de 60 FPS continuam em H.264. Se a inicialização do H.265 falhar ou o cliente receber quadros completos sem conseguir decodificar nenhum, o host tenta H.264 na mesma conexão.
+- Para forçar H.264, desative **Preferir H.265** e salve antes de conectar.

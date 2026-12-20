@@ -81,6 +81,7 @@
                                 <ComboBoxItem Content="Equilibrado • 1080p60 • 20 Mbps" Tag="1080p"/>
                                 <ComboBoxItem Content="Detalhado • 1440p60 • 35 Mbps" Tag="1440p"/>
                                 <ComboBoxItem Content="Alta fidelidade • 1080p60 • 20 Mbps • P5" Tag="quality"/>
+                                <ComboBoxItem Content="H.265 automático • 1080p60 • 20 Mbps • P4" Tag="hevc"/>
                                 <ComboBoxItem Content="Personalizado • valores salvos" Tag="custom"/>
                             </ComboBox>
                             <Grid ColumnSpacing="8">
@@ -147,7 +148,15 @@
                                     </StackPanel>
                                 </Border>
                             </Grid>
-                            <ToggleSwitch x:Name="LowLatencyToggle" OnContent="Baixa latência do encoder" OffContent="Desativada"/>
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ToggleSwitch x:Name="PreferHevcToggle" Header="Codec de vídeo" OnContent="Preferir H.265" OffContent="Usar H.264"/>
+                                <ToggleSwitch Grid.Column="1" x:Name="LowLatencyToggle" Header="Baixa latência do encoder" OnContent="Ativada" OffContent="Desativada"/>
+                            </Grid>
+                            <TextBlock x:Name="CodecText" Foreground="#B5C2D0" FontSize="13" TextWrapping="Wrap"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>

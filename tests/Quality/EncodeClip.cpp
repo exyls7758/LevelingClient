@@ -7,7 +7,9 @@
 #include <iomanip>
 int main(int argc, char** argv)
 {
-    if (argc != 8) return 2;
+    if (argc != 8 && argc != 9) return 2;
+    const bool hevc = argc == 9 && std::string(argv[8]) == "hevc";
+    if (argc == 9 && !hevc) return 2;
     std::ifstream input(argv[1],std::ios::binary);
     std::ofstream output(argv[2],std::ios::binary);
     const uint32_t w = std::stoul(argv[3]), h = std::stoul(argv[4]);
@@ -23,7 +25,7 @@ int main(int argc, char** argv)
     ComPtr<ID3D11Texture2D> texture;
     if (FAILED(device->CreateTexture2D(&desc,nullptr,&texture))) return 5;
     AsyncNvencD3D11 encoder;
-    auto status=encoder.Start(device.Get(),w,h,w,h,60,kbps,preset,true,LAB_MODE_EXTERNAL_ARGB,nullptr);
+    auto status=encoder.Start(device.Get(),w,h,w,h,60,kbps,preset,true,LAB_MODE_EXTERNAL_ARGB,nullptr,hevc);
     if (status != NV_ENC_SUCCESS) { std::wcerr<<encoder.LastStage()<<L" "<<status; return 6; }
     encoder.SetPacketConsumerActive(true);
     std::vector<uint8_t> pixels(w*h*4), bytes(8*1024*1024);
@@ -47,6 +49,7 @@ int main(int argc, char** argv)
         }
         ms.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
         if (id!=n || !size || !output.write(reinterpret_cast<char*>(bytes.data()),size)) return 10;
+        if (IsIdr(std::vector<uint8_t>(bytes.begin(), bytes.begin()+size), hevc) != (key!=0)) return 11;
         keys+=key; maxBytes=std::max(maxBytes,size);
     }
     std::sort(ms.begin(), ms.end());

@@ -209,8 +209,10 @@ namespace
         NativeNvdecDecoder(
             std::uint32_t expectedWidth,
             std::uint32_t expectedHeight,
-            std::uint32_t previewMaxWidth)
+            std::uint32_t previewMaxWidth,
+            bool hevc)
             :
+            m_codec(hevc ? cudaVideoCodec_HEVC : cudaVideoCodec_H264),
             m_expectedWidth(expectedWidth),
             m_expectedHeight(expectedHeight),
             m_previewMaxWidth(
@@ -299,6 +301,24 @@ namespace
                     result,
                     L"cuCtxCreate");
 
+            // Reject unsupported HEVC streams before the client acknowledges VIDEO READY.
+            if (m_codec == cudaVideoCodec_HEVC)
+            {
+                CUVIDDECODECAPS caps{};
+                caps.eCodecType = m_codec;
+                caps.eChromaFormat = cudaVideoChromaFormat_420;
+                result = cuvidGetDecoderCaps(&caps);
+                if (result != CUDA_SUCCESS)
+                    return Fail(result, L"cuvidGetDecoderCaps HEVC");
+                const auto blocks = ((uint64_t(m_expectedWidth) + 15) / 16) *
+                                    ((uint64_t(m_expectedHeight) + 15) / 16);
+                if (!caps.bIsSupported || !(caps.nOutputFormatMask & (1u << cudaVideoSurfaceFormat_NV12)) ||
+                    m_expectedWidth > caps.nMaxWidth || m_expectedHeight > caps.nMaxHeight ||
+                    m_expectedWidth < caps.nMinWidth || m_expectedHeight < caps.nMinHeight ||
+                    (caps.nMaxMBCount && blocks > caps.nMaxMBCount))
+                    return -20007;
+            }
+
             // NVIDIA's reference decoder creates a CUVID context lock and
             // supplies it to CUVIDDECODECREATEINFO::vidLock. This keeps
             // parser/decode/map access serialized correctly around the CUDA
@@ -322,8 +342,7 @@ namespace
 
             CUVIDPARSERPARAMS parser{};
 
-            parser.CodecType =
-                cudaVideoCodec_H264;
+            parser.CodecType = m_codec;
 
             parser.ulMaxNumDecodeSurfaces =
                 1;
@@ -1073,11 +1092,11 @@ namespace
             if (!format)
                 return 0;
 
-            if (format->codec !=
-                cudaVideoCodec_H264)
+            if (format->codec != m_codec || format->chroma_format != cudaVideoChromaFormat_420 ||
+                format->bit_depth_luma_minus8 != 0 || format->bit_depth_chroma_minus8 != 0)
             {
                 SetMessage(
-                    L"NVDEC recebeu codec diferente de H.264.");
+                    L"NVDEC recebeu um formato diferente do negociado.");
 
                 m_lastStatus.store(
                     -20006);
@@ -1086,10 +1105,10 @@ namespace
             }
 
             const unsigned long decodeSurfaces =
-                GetDecodeSurfaceCount(
+                std::max<unsigned long>(format->min_num_decode_surfaces, GetDecodeSurfaceCount(
                     format->codec,
                     format->coded_width,
-                    format->coded_height);
+                    format->coded_height));
 
             CUVIDDECODECAPS caps{};
 
@@ -1118,7 +1137,7 @@ namespace
             if (!caps.bIsSupported)
             {
                 SetMessage(
-                    L"O NVDEC desta GPU não suporta o formato H.264 recebido.");
+                    L"O NVDEC desta GPU não suporta o formato recebido.");
 
                 m_lastStatus.store(
                     -20007);
@@ -1219,7 +1238,7 @@ namespace
                 cudaVideoSurfaceFormat_NV12)
             {
                 SetMessage(
-                    L"Core 06 aceita H.264 8-bit NV12. Stream 10-bit ainda não está habilitado.");
+                    L"O vídeo deve usar NV12 de 8 bits.");
 
                 m_lastStatus.store(
                     -20009);
@@ -1325,7 +1344,8 @@ namespace
                 0);
 
             SetMessage(
-                L"NVDEC H.264 ativo • Core 06.5 stability • preview fora do hot path • display delay 0.");
+                m_codec == cudaVideoCodec_HEVC ? L"NVDEC H.265 ativo • display delay 0." :
+                                                L"NVDEC H.264 ativo • display delay 0.");
 
             // Returning > 1 tells the CUVID parser to override its
             // decode-surface count as well. This must match the decoder DPB.
@@ -1552,6 +1572,18 @@ namespace
 
                 if (nal >= bytes)
                     break;
+
+                if (m_codec == cudaVideoCodec_HEVC)
+                {
+                    if (nal + 1u >= bytes) break;
+                    const auto type = (data[nal] >> 1) & 63;
+                    if (type == 19 || type == 20) m_idrSlices.fetch_add(1);
+                    else if (type <= 31) m_nonIdrSlices.fetch_add(1);
+                    else if (type == 33) m_spsCount.fetch_add(1);
+                    else if (type == 34) m_ppsCount.fetch_add(1);
+                    i = nal + 2u;
+                    continue;
+                }
 
                 const std::uint8_t type =
                     data[nal] & 0x1Fu;
@@ -1951,6 +1983,7 @@ namespace
         }
 
     private:
+        const cudaVideoCodec m_codec;
         const std::uint32_t m_expectedWidth;
         const std::uint32_t m_expectedHeight;
         const std::uint32_t m_previewMaxWidth;
@@ -2082,7 +2115,7 @@ template<class Action> int32_t WithDecoder(void* opaque, Action action) {
     return -20023;
 }
 }
-int32_t __cdecl MV_DecoderCreate(uint32_t width,uint32_t height,uint32_t preview,void** output) {
+static int32_t CreateDecoder(uint32_t width,uint32_t height,uint32_t preview,void** output,bool hevc) {
     if(!output)return -20020;
     *output=nullptr;
     try {
@@ -2094,18 +2127,25 @@ int32_t __cdecl MV_DecoderCreate(uint32_t width,uint32_t height,uint32_t preview
         // Preserve the established NVIDIA path. Windows decoding is a fallback,
         // or explicitly selected by the diagnostic harness.
         if(!forceMf&&MV_NvdecRuntimeLibraryAvailable()) {
-            auto candidate=std::make_unique<NativeNvdecDecoder>(width,height,preview);
+            auto candidate=std::make_unique<NativeNvdecDecoder>(width,height,preview,hevc);
             if(candidate->Initialize()>=0)handle->nvdec=std::move(candidate);
         }
         if(!handle->nvdec)
 #endif
         {
+            if(hevc)return -20007; // Media Foundation fallback only accepts AVC.
             handle->windows=std::make_unique<MfVideoDecoder>(width,height,_wcsicmp(mode,L"mf-software")==0);
             auto result=handle->windows->Initialize();
             if(result<0)return result;
         }
         *output=handle.release();return 0;
     } catch(...) {return -20021;}
+}
+int32_t __cdecl MV_DecoderCreate(uint32_t width,uint32_t height,uint32_t preview,void** output) {
+    return CreateDecoder(width,height,preview,output,false);
+}
+int32_t __cdecl MV_DecoderCreateHevc(uint32_t width,uint32_t height,uint32_t preview,void** output) {
+    return CreateDecoder(width,height,preview,output,true);
 }
 void __cdecl MV_DecoderDestroy(void* h){delete static_cast<DecoderHandle*>(h);}
 int32_t __cdecl MV_DecoderPushAnnexB(void* h,const uint8_t* data,uint32_t bytes,uint64_t id,int32_t key){return WithDecoder(h,[&](auto& d){return d.Push(data,bytes,id,key!=0);});}

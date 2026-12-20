@@ -77,7 +77,7 @@ namespace Multiverse.Services
             public uint MaxWidth;
             public uint MaxHeight;
             public uint LabInputMode;
-            public uint ReservedLab;
+            public uint Hevc;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -507,6 +507,10 @@ namespace Multiverse.Services
             out IntPtr decoderHandle);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int MV_DecoderCreateHevc(
+            uint expectedWidth, uint expectedHeight, uint previewMaxWidth, out IntPtr decoderHandle);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         private static extern void MV_DecoderDestroy(
             IntPtr decoderHandle);
 
@@ -927,7 +931,7 @@ namespace Multiverse.Services
                     LabInputMode =
                         config.LabInputMode,
 
-                    ReservedLab = 0
+                    Hevc = config.Hevc ? 1u : 0u
                 };
 
             return MV_EncoderStart(
@@ -1147,19 +1151,29 @@ namespace Multiverse.Services
         public static bool NvdecRuntimeAvailable =>
             MV_NvdecRuntimeLibraryAvailable() != 0;
 
+        // The decoder validates the actual GPU, format and dimensions before VIDEO READY.
+        public static bool CanAttemptHevc()
+        {
+            var mode = Environment.GetEnvironmentVariable("LEVELING_DECODER");
+            if (string.Equals(mode, "mf", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(mode, "mf-software", StringComparison.OrdinalIgnoreCase)) return false;
+            try { return NvdecCompiled && NvdecRuntimeAvailable; }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            { return false; }
+        }
+
         public static NvdecOpenResult OpenNvdec(
             uint expectedWidth,
             uint expectedHeight,
-            uint previewMaxWidth = 960)
+            uint previewMaxWidth = 960,
+            bool hevc = false)
         {
             try
             {
-                int result =
-                    MV_DecoderCreate(
-                        expectedWidth,
-                        expectedHeight,
-                        previewMaxWidth,
-                        out IntPtr handle);
+                IntPtr handle;
+                int result = hevc
+                    ? MV_DecoderCreateHevc(expectedWidth, expectedHeight, previewMaxWidth, out handle)
+                    : MV_DecoderCreate(expectedWidth, expectedHeight, previewMaxWidth, out handle);
 
                 if (result < 0 ||
                     handle == IntPtr.Zero)
@@ -1834,6 +1848,7 @@ namespace Multiverse.Services
 
     internal sealed class EncoderConfig
     {
+        public bool Hevc { get; set; }
         public uint BitrateKbps { get; set; } = 50_000;
         public uint Fps { get; set; } = 60;
 

@@ -410,7 +410,7 @@ namespace Multiverse.Services
                     decoder = new NativeNvdecPlayer(
                         config.Width,
                         config.Height,
-                        () => _ = _session.RequestRemoteIdrAsync());
+                        () => _ = _session.RequestRemoteIdrAsync(), hevc: config.Hevc);
                     createdDecoder = true;
                     startupStage = "Inicialização do decoder de vídeo";
                     decoder.Start();

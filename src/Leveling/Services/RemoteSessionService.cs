@@ -26,6 +26,8 @@ namespace Multiverse.Services
 
     internal sealed class RemoteStreamConfig
     {
+        public bool Hevc { get; init; }
+        public string Codec => Hevc ? "H.265" : "H.264";
         public uint Width { get; init; }
         public uint Height { get; init; }
         public uint Fps { get; init; }
@@ -34,7 +36,7 @@ namespace Multiverse.Services
         public uint WireStreamId { get; init; }
 
         public override string ToString() =>
-            $"{Width}x{Height} @ {Fps} FPS • {BitrateKbps / 1000.0:0.#} Mbps";
+            $"{Codec} • {Width}x{Height} @ {Fps} FPS • {BitrateKbps / 1000.0:0.#} Mbps";
     }
 
     internal sealed class RemoteConnectResult
@@ -87,6 +89,7 @@ namespace Multiverse.Services
         public string RemoteAddress { get; init; } = "";
         public string RemoteFriendDeviceId { get; init; } = "";
         public bool RemoteInputAllowed { get; init; } = true;
+        public bool RemoteAcceptHevc { get; init; }
         public bool RemoteAudioAllowed { get; init; } = true;
 
         public double RoundTripMs { get; init; }
@@ -130,7 +133,7 @@ namespace Multiverse.Services
     ///
     /// This stage deliberately separates:
     /// - control/session: TCP 47820
-    /// - H.264 video: UDP 47821
+    /// - H.264 / H.265 video: UDP 47821
     /// - LAN discovery: UDP 47822
     ///
     /// A 9-digit per-process pairing code is used to accept a connection.
@@ -145,6 +148,11 @@ namespace Multiverse.Services
     {
         private sealed class ControlEnvelope
         {
+            // Optional fields keep older builds on AVC and avoid growing input packets.
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+            public bool AcceptHevc { get; set; }
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+            public bool Hevc { get; set; }
             public DesktopInputPacket? DesktopInput { get; set; }
             public int Protocol { get; set; } = RemoteSessionService.ProtocolVersion;
             public string Type { get; set; } = "";
@@ -312,6 +320,7 @@ namespace Multiverse.Services
         private string _remoteAddress = "";
         private string _remoteFriendDeviceId = "";
         private bool _remoteInputAllowed = true;
+        private bool _remoteAcceptHevc;
         private bool _remoteAudioAllowed = true;
 
         private IPEndPoint? _remoteVideoEndpoint;
@@ -811,7 +820,8 @@ namespace Multiverse.Services
                         hello.SourceName,
                         new IPEndPoint(
                             remoteTcp.Address,
-                            remoteUdpPort));
+                            remoteUdpPort),
+                        remoteAcceptHevc: hello.AcceptHevc);
 
                 SavePeerProfile(hello.SourceCode, hello.SourceName);
 
@@ -1212,7 +1222,8 @@ namespace Multiverse.Services
                 new IPEndPoint(remoteTcp.Address, remoteUdpPort),
                 friend.DeviceId,
                 friend.AllowRemoteInput,
-                friend.AllowRemoteAudio);
+                friend.AllowRemoteAudio,
+                hello.AcceptHevc);
 
             _friendStore.UpdatePresence(
                 friend.DeviceId,
@@ -1375,6 +1386,8 @@ namespace Multiverse.Services
                 await WriteEnvelopeDirectAsync(writer, new ControlEnvelope
                 {
                     Type = "friend_hello",
+                    AcceptHevc = _settings.GetBool(MultiverseSettingsService.StreamPreferHevcKey, true) &&
+                        NativeCoreService.CanAttemptHevc(),
                     DeviceId = _identity.DeviceId,
                     Nonce = initiatorNonce,
                     SourceCode = DeviceCode,
@@ -1572,6 +1585,8 @@ namespace Multiverse.Services
                     new ControlEnvelope
                     {
                         Type = "hello",
+                        AcceptHevc = _settings.GetBool(MultiverseSettingsService.StreamPreferHevcKey, true) &&
+                            NativeCoreService.CanAttemptHevc(),
                         TargetCode =
                             resolved.TargetCode,
                         SourceCode =
@@ -1728,7 +1743,8 @@ namespace Multiverse.Services
             IPEndPoint remoteVideoEndpoint,
             string remoteFriendDeviceId = "",
             bool remoteInputAllowed = true,
-            bool remoteAudioAllowed = true)
+            bool remoteAudioAllowed = true,
+            bool remoteAcceptHevc = false)
         {
             int generation;
             Channel<ControlEnvelope> outbound;
@@ -1857,6 +1873,7 @@ namespace Multiverse.Services
 
                 _remoteFriendDeviceId = remoteFriendDeviceId ?? "";
                 _remoteInputAllowed = remoteInputAllowed;
+                _remoteAcceptHevc = role == RemoteSessionRole.Host && remoteAcceptHevc;
                 _remoteAudioAllowed = remoteAudioAllowed;
 
                 _remoteVideoEndpoint =
@@ -2392,6 +2409,7 @@ namespace Multiverse.Services
             RemoteStreamConfig config =
                 new()
                 {
+                    Hevc = message.Hevc,
                     Width =
                         message.Width,
 
@@ -2754,7 +2772,8 @@ namespace Multiverse.Services
         }
 
         public async Task<long> PublishStreamConfigAsync(
-            uint width, uint height, uint fps, uint bitrateKbps, int expectedSessionGeneration = 0)
+            uint width, uint height, uint fps, uint bitrateKbps, int expectedSessionGeneration = 0,
+            bool hevc = false)
         {
             long generation;
             uint wireStreamId = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
@@ -2766,6 +2785,7 @@ namespace Multiverse.Services
                     return 0;
 
                 if (expectedSessionGeneration != 0 && expectedSessionGeneration != _sessionGeneration) return 0;
+                if (hevc && !_remoteAcceptHevc) return 0;
                 _remotePresentedFrames = _remoteCompleteFrames = _remoteDecodedFrames = 0;
                 _remoteLastPresentAgeMs = -1;
                 _lastRemoteStatsTick = 0;
@@ -2783,6 +2803,7 @@ namespace Multiverse.Services
                 _videoStartupError = "";
                 _streamConfig = new RemoteStreamConfig
                 {
+                    Hevc = hevc,
                     Width = width, Height = height, Fps = fps,
                     BitrateKbps = bitrateKbps, Generation = generation, WireStreamId = wireStreamId
                 };
@@ -2793,6 +2814,7 @@ namespace Multiverse.Services
             if (!TrySendCriticalForSession(new ControlEnvelope
             {
                 Type = "stream", Sequence = generation, WireStreamId = wireStreamId,
+                Hevc = hevc,
                 Width = width, Height = height, Fps = fps,
                 BitrateKbps = bitrateKbps
             }, sessionGeneration))
@@ -3245,6 +3267,7 @@ namespace Multiverse.Services
 
                 return new RemoteStreamConfig
                 {
+                    Hevc = _streamConfig.Hevc,
                     Width =
                         _streamConfig.Width,
                     Height =
@@ -3327,6 +3350,7 @@ namespace Multiverse.Services
 
                     RemoteFriendDeviceId = _remoteFriendDeviceId,
                     RemoteInputAllowed = _remoteInputAllowed,
+                    RemoteAcceptHevc = _remoteAcceptHevc,
                     RemoteAudioAllowed = _remoteAudioAllowed,
 
                     RoundTripMs =
@@ -3656,6 +3680,7 @@ namespace Multiverse.Services
             _remoteAddress = "";
             _remoteFriendDeviceId = "";
             _remoteInputAllowed = true;
+            _remoteAcceptHevc = false;
             _remoteAudioAllowed = true;
             _remoteVideoEndpoint = null;
             _streamConfig = null;

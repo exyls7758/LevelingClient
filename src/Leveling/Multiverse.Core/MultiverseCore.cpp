@@ -570,8 +570,8 @@ namespace
             hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
     }
 
-    bool IsH264KeyFrame(
-        const std::vector<std::uint8_t>& data)
+    bool IsIdr(
+        const std::vector<std::uint8_t>& data, bool hevc)
     {
         for (std::size_t i = 0;
              i + 4 < data.size();
@@ -604,7 +604,8 @@ namespace
             const std::uint8_t type =
                 data[nal] & 0x1F;
 
-            if (type == 5)
+            const auto hevcType = (data[nal] >> 1) & 0x3F;
+            if (hevc ? (hevcType == 19 || hevcType == 20) : type == 5)
                 return true;
         }
 
@@ -805,8 +806,9 @@ namespace
             ID3D11Device* device, std::uint32_t sourceWidth, std::uint32_t sourceHeight,
             std::uint32_t width, std::uint32_t height, std::uint32_t fps,
             std::uint32_t bitrateKbps, std::uint32_t preset, bool ultraLowLatency,
-            std::uint32_t labInputMode, std::shared_ptr<SharedEncodedPacketQueue> queue)
+            std::uint32_t labInputMode, std::shared_ptr<SharedEncodedPacketQueue> queue, bool hevc = false)
         {
+            m_hevc = hevc;
             const auto requested = std::min(preset, 7u);
             auto result = StartConfigured(device, sourceWidth, sourceHeight, width, height,
                 fps, bitrateKbps, requested, ultraLowLatency, labInputMode, queue, true);
@@ -987,7 +989,7 @@ namespace
 
             const std::uint32_t effectivePreset =
                 preset == 0
-                    ? (fps >= 120 ? 1u : 2u)
+                    ? (m_hevc && fps <= 60 ? 4u : (fps >= 120 ? 1u : 2u))
                     : std::clamp<std::uint32_t>(
                         preset,
                         1,
@@ -1050,7 +1052,7 @@ namespace
             status =
                 m_api.nvEncGetEncodePresetConfigEx(
                     m_encoder,
-                    NV_ENC_CODEC_H264_GUID,
+                    CodecGuid(),
                     presetGuid,
                     tuningInfo,
                     &presetConfig);
@@ -1068,7 +1070,7 @@ namespace
                 NV_ENC_CONFIG_VER;
 
             m_config.profileGUID =
-                NV_ENC_H264_PROFILE_HIGH_GUID;
+                m_hevc ? NV_ENC_HEVC_PROFILE_MAIN_GUID : NV_ENC_H264_PROFILE_HIGH_GUID;
 
             // Uma IDR periódica limita o tempo de recuperação mesmo se um
             // pedido de IDR se perder/atrasar no caminho de controle.
@@ -1129,17 +1131,24 @@ namespace
             rc.enableAQ = 0;
             rc.aqStrength = 0;
 
-            auto& h264 =
-                m_config.encodeCodecConfig.h264Config;
-
-            h264.idrPeriod =
-                recoveryGop;
-
-            h264.repeatSPSPPS = 1;
+            auto& codec = m_config.encodeCodecConfig;
+            if (m_hevc)
+            {
+                auto& hevc = codec.hevcConfig;
+                hevc.idrPeriod = recoveryGop;
+                hevc.repeatSPSPPS = 1; // Repeat VPS, SPS and PPS on every recovery IDR.
+                hevc.chromaFormatIDC = 1;
+                hevc.inputBitDepth = hevc.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+            }
+            else
+            {
+                codec.h264Config.idrPeriod = recoveryGop;
+                codec.h264Config.repeatSPSPPS = 1;
+            }
 
             if (m_requestedInputMode == LAB_MODE_EXTERNAL_ARGB || m_requestedInputMode == LAB_MODE_ARGB_SCALE)
             {
-                auto& vui = h264.h264VUIParameters;
+                auto& vui = m_hevc ? codec.hevcConfig.hevcVUIParameters : codec.h264Config.h264VUIParameters;
                 vui.videoSignalTypePresentFlag = 1;
                 vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
                 vui.videoFullRangeFlag = 0;
@@ -1157,8 +1166,7 @@ namespace
             init.version =
                 NV_ENC_INITIALIZE_PARAMS_VER;
 
-            init.encodeGUID =
-                NV_ENC_CODEC_H264_GUID;
+            init.encodeGUID = CodecGuid();
 
             init.presetGUID =
                 presetGuid;
@@ -1438,8 +1446,7 @@ namespace
             NV_ENC_INITIALIZE_PARAMS init{};
             init.version =
                 NV_ENC_INITIALIZE_PARAMS_VER;
-            init.encodeGUID =
-                NV_ENC_CODEC_H264_GUID;
+            init.encodeGUID = CodecGuid();
             init.presetGUID =
                 m_presetGuid;
             init.encodeWidth =
@@ -2802,6 +2809,11 @@ namespace
             return NV_ENC_SUCCESS;
         }
 
+        GUID CodecGuid() const noexcept
+        {
+            return m_hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
+        }
+
         bool EncoderSupportsInputFormat(
             NV_ENC_BUFFER_FORMAT format)
         {
@@ -2816,7 +2828,7 @@ namespace
 
             if (m_api.nvEncGetInputFormatCount(
                     m_encoder,
-                    NV_ENC_CODEC_H264_GUID,
+                    CodecGuid(),
                     &count) != NV_ENC_SUCCESS ||
                 count == 0)
             {
@@ -2830,7 +2842,7 @@ namespace
 
             if (m_api.nvEncGetInputFormats(
                     m_encoder,
-                    NV_ENC_CODEC_H264_GUID,
+                    CodecGuid(),
                     formats.data(),
                     count,
                     &written) != NV_ENC_SUCCESS)
@@ -3788,7 +3800,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
             packet.Data.assign(data, data + size);
             packet.FrameId = frameId;
             packet.KeyFrame =
-                keyFrame || IsH264KeyFrame(packet.Data);
+                keyFrame || IsIdr(packet.Data, m_hevc);
 
             if (m_sharedPacketQueue->Push(std::move(packet)))
             {
@@ -3971,6 +3983,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         std::uint32_t m_fps = 0;
         std::uint32_t m_bitrateKbps = 0;
         std::uint32_t m_effectivePreset = 0;
+        bool m_hevc = false;
         GUID m_presetGuid =
             NV_ENC_PRESET_P2_GUID;
         NV_ENC_TUNING_INFO m_tuningInfo =
@@ -4760,7 +4773,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
                 (height & 1u) != 0)
             {
                 SetEncoderMessage(
-                    L"A resolução precisa ser par para H.264.");
+                    L"A resolução de vídeo precisa ser par.");
 
                 return E_INVALIDARG;
             }
@@ -4827,7 +4840,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
                     preset,
                     config.UltraLowLatency != 0,
                     nvencInputMode,
-                    m_packetQueue);
+                    m_packetQueue, config.Hevc != 0);
 
             if (status != NV_ENC_SUCCESS)
             {
@@ -4915,6 +4928,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
                 std::memory_order_relaxed);
             m_encoderBitrateKbps = bitrate;
             m_encoderPreset = preset;
+            m_encoderHevc = config.Hevc != 0;
             m_encoderUltraLowLatency =
                 config.UltraLowLatency != 0;
             m_encoderMaxWidth =
@@ -5110,7 +5124,8 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
             SetEncoderMessage(
                 pipelineLabel +
                 std::to_wstring(effectivePreset) +
-                (multipass ? L", H.264 2 passagens" : L", H.264 1 passagem") +
+                (m_encoderHevc ? L", H.265" : L", H.264") +
+                (multipass ? L" 2 passagens" : L" 1 passagem") +
                 L", " + ringLabel +
                 L", resolução de stream " +
                 std::to_wstring(width) + L"x" + std::to_wstring(height) +
@@ -7610,7 +7625,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
                     m_encoderPreset,
                     m_encoderUltraLowLatency,
                     nvencInputMode,
-                    m_packetQueue);
+                    m_packetQueue, m_encoderHevc);
 
             if (status != NV_ENC_SUCCESS)
             {
@@ -8710,6 +8725,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
         std::uint32_t m_encoderFps = 0;
         std::uint32_t m_encoderBitrateKbps = 0;
         std::uint32_t m_encoderPreset = 0;
+        bool m_encoderHevc = false;
         bool m_encoderUltraLowLatency = true;
         std::uint32_t m_encoderMaxWidth = 0;
         std::uint32_t m_encoderMaxHeight = 0;

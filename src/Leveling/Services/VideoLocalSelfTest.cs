@@ -13,7 +13,9 @@ namespace Multiverse.Services;
 // No remote session, friend authorization, or saved stream setting is changed.
 internal static class VideoLocalSelfTest
 {
-    internal static async Task RunAsync(string output, bool qhd, int seconds = 15, uint fps = 60, bool exercisePresentation = false, bool highFidelity = false)
+    internal static async Task RunAsync(string output, bool qhd, int seconds = 15, uint fps = 60,
+        bool exercisePresentation = false, bool highFidelity = false, bool hevc = false,
+        bool exerciseCodecSwitch = false, bool synthetic = false)
     {
         NativeCaptureSession? capture = null;
         NativeNvdecPlayer? decoder = null;
@@ -30,7 +32,7 @@ internal static class VideoLocalSelfTest
             if (fps is not (30 or 60 or 80 or 90 or 120)) throw new ArgumentOutOfRangeException(nameof(fps));
             // WGC may legitimately publish fewer frames on a static desktop.
             // An opt-in compositor animation gives the extended test real motion.
-            if (seconds > 15)
+            if (seconds > 15 && !synthetic)
             {
                 var tile = new Microsoft.UI.Xaml.Controls.Border { Width=60, Height=60,
                     Background=new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.DeepPink),
@@ -56,13 +58,24 @@ internal static class VideoLocalSelfTest
             var opened = await Task.Run(() => NativeCoreService.OpenCapture(monitor.DeviceName));
             capture = opened.Session ?? throw new InvalidOperationException(opened.Error);
             var config = new EncoderConfig { Fps = fps, MaxWidth = qhd ? 2560u : 1920u,
-                MaxHeight = qhd ? 1440u : 1080u, BitrateKbps = 20000, Preset = highFidelity ? 5u : 1u, UltraLowLatency = true, LabInputMode = 10 };
+                MaxHeight = qhd ? 1440u : 1080u, BitrateKbps = 20000, Preset = highFidelity ? 5u : hevc ? 4u : 1u,
+                Hevc = hevc, UltraLowLatency = true, LabInputMode = synthetic ? 3u : 10u };
+            if (exerciseCodecSwitch)
+            {
+                config.Hevc = !hevc;
+                var first = await Task.Run(() => capture.StartEncoder(config));
+                if (!first.Success) throw new InvalidOperationException(first.Message);
+                await Task.Delay(200);
+                await Task.Run(capture.StopEncoder);
+                Log($"SWITCH from Hevc={config.Hevc} to Hevc={hevc}");
+                config.Hevc = hevc;
+            }
             var started = await Task.Run(() => capture.StartEncoder(config));
             if (!started.Success) throw new InvalidOperationException(started.Message);
             var encoder = capture.GetEncoderStats() ?? throw new InvalidOperationException("No encoder stats");
             if (encoder.TargetFps != fps) throw new InvalidOperationException("Encoder FPS differs from requested target");
             Log($"ENCODER actual={encoder.Width}x{encoder.Height} fps={encoder.TargetFps} requestedP={config.Preset} {started.Message}");
-            decoder = new NativeNvdecPlayer(encoder.Width, encoder.Height, () => capture.RequestIdr());
+            decoder = new NativeNvdecPlayer(encoder.Width, encoder.Height, () => capture.RequestIdr(), hevc: hevc);
             decoder.Start();
             window = new RemoteSessionWindow(decoder);
             window.ShowWindowed();
@@ -102,12 +115,14 @@ internal static class VideoLocalSelfTest
             var sent = sender.GetSnapshot();
             var received = receiver.GetSnapshot();
             var encoded = capture.GetEncoderStats();
+            Log($"TIMING avgEncodeMs={encoded?.AverageEncodeMs:0.00} avgDecodeMs={final.AverageDecodeLatencyMs:0.00} queueP95ms={final.LocalQueueAgeP95Ms:0.00} avgPresentAgeMs={final.D3D11AverageFrameAgeAtPresentMs:0.00} fps={final.D3D11PresentedFrames / elapsed.Elapsed.TotalSeconds:0.00}");
             Log($"COUNTERS encoded={encoded?.EncodedFrames ?? 0} sentPackets={sent.SentPackets} receivedPackets={received.ReceivedPackets} decoded={final.DecodedPictures} presented={final.D3D11PresentedFrames}");
             if (sent.SentPackets == 0 || received.ReceivedPackets == 0 || (encoded?.EncodedFrames ?? 0) == 0)
                 throw new InvalidOperationException("Capture/encoder/UDP did not produce real traffic");
             if (!window.IsOpen || !final.D3D11Attached || final.DecodedPictures < 30 || final.D3D11PresentedFrames < firstPresented + 30)
                 throw new InvalidOperationException("No sustained decoded/presented video (packet delivery alone is not PASS)");
-            Log("PASS WGC -> NVENC -> UDP loopback -> decoder -> D3D11 window; WAN and input latency not tested; backend=" + final.LastError);
+            Log("PASS " + (synthetic ? "synthetic" : "WGC") +
+                " -> NVENC -> UDP loopback -> decoder -> D3D11 window; WAN and input latency not tested; backend=" + final.LastError);
             exit = 0;
         }
         catch (Exception ex) { Log("FAIL " + ex); }

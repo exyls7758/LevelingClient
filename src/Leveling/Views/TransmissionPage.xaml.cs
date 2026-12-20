@@ -33,12 +33,14 @@ namespace Multiverse.Views
             uint expectedBitrate = saved.MaxHeight == 1440 ? 35000u : saved.MaxHeight == 720 ? 10000u : 20000u;
             QualityPresetCombo.SelectedIndex = saved.Fps == 60 && saved.BitrateKbps == expectedBitrate
                 ? saved.MaxHeight == 1440 ? 2 : saved.MaxHeight == 720 ? 0 :
-                    saved.Preset == 5 && saved.UltraLowLatency ? 3 : 1 : 4;
+                    saved.Preset == 5 && saved.UltraLowLatency ? 3 :
+                    saved.Preset == 4 && saved.PreferHevc && saved.UltraLowLatency ? 4 : 1 : 5;
             SelectValue(ResolutionCombo, $"{saved.MaxHeight}p");
             SelectValue(FpsCombo, saved.Fps.ToString());
             SelectValue(BitrateCombo, saved.BitrateKbps.ToString(), $"{saved.BitrateKbps / 1000.0:0.#} Mbps");
             SelectValue(NvencCombo, saved.Preset.ToString());
             LowLatencyToggle.IsOn = saved.UltraLowLatency;
+            PreferHevcToggle.IsOn = saved.PreferHevc;
             _profileReady = true;
             FriendRequestPromptCoordinator.Instance.Attach(this);
             _host.StateChanged += Host_StateChanged;
@@ -77,6 +79,7 @@ namespace Multiverse.Views
                 ProfileText.Text = $"Salvo: até {profile.MaxHeight}p • {profile.Fps} FPS • {profile.BitrateKbps / 1000.0:0.#} Mbps";
                 ApplyProfileButton.IsEnabled = !state.CanStop;
                 QualityPresetCombo.IsEnabled = !state.CanStop;
+                PreferHevcToggle.IsEnabled = !state.CanStop;
                 ResolutionCombo.IsEnabled = FpsCombo.IsEnabled = BitrateCombo.IsEnabled = NvencCombo.IsEnabled = LowLatencyToggle.IsEnabled = !state.CanStop;
                 MonitorText.Text = string.IsNullOrWhiteSpace(state.MonitorDeviceName)
                     ? string.IsNullOrWhiteSpace(profile.MonitorDeviceName)
@@ -96,6 +99,9 @@ namespace Multiverse.Views
         private void UpdateRuntimeTelemetry()
         {
             var session = RemoteSessionService.Instance.GetSnapshot();
+            CodecText.Text = session.StreamConfig is { } stream
+                ? $"Vídeo negociado • {stream}"
+                : "H.265 até 60 FPS em GPUs NVIDIA compatíveis. Se necessário, o Leveling volta ao H.264 automaticamente.";
             var telemetry = RemotePipelineTelemetry.Instance.GetSnapshot();
             if (TechnicalDetails.IsExpanded) RuntimeTelemetryTextBlock.Text = telemetry.Text;
             long now = Environment.TickCount64;
@@ -123,6 +129,7 @@ namespace Multiverse.Views
             string resolution = (ResolutionCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "1080p";
             uint bitrate = uint.Parse((string)((ComboBoxItem)BitrateCombo.SelectedItem).Tag);
             _settings.SaveStreamResolution(resolution);
+            _settings.Set(MultiverseSettingsService.StreamPreferHevcKey, PreferHevcToggle.IsOn ? "1" : "0");
             _settings.SaveStreamProfile(uint.Parse((string)((ComboBoxItem)FpsCombo.SelectedItem).Tag), bitrate, uint.Parse((string)((ComboBoxItem)NvencCombo.SelectedItem).Tag), LowLatencyToggle.IsOn);
             ProfileHintText.Text = "Perfil salvo para a próxima transmissão. A qualidade depende também da GPU, da rede e do computador que recebe.";
             SafeUpdate();
@@ -141,14 +148,16 @@ namespace Multiverse.Views
             string resolution = (QualityPresetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "1080p";
             if (resolution == "custom") return;
             bool fidelity = resolution == "quality";
-            if (fidelity) resolution = "1080p";
-            SelectValue(NvencCombo, fidelity ? "5" : resolution == "1440p" ? "4" : "0");
+            bool hevc = resolution == "hevc";
+            if (hevc) PreferHevcToggle.IsOn = true;
+            if (fidelity || hevc) resolution = "1080p";
+            SelectValue(NvencCombo, fidelity ? "5" : hevc || resolution == "1440p" ? "4" : "0");
             LowLatencyToggle.IsOn = true;
             SelectValue(ResolutionCombo, resolution);
             SelectValue(FpsCombo, "60");
             SelectValue(BitrateCombo, resolution == "1440p" ? "35000" : resolution == "720p" ? "10000" : "20000");
             ProfileHintText.Text = fidelity
-                ? "H.264 em duas passagens até 60 FPS. Se a GPU estiver no limite, use P4. Clique em Salvar perfil para aplicar."
+                ? "Duas passagens até 60 FPS. Se a GPU estiver no limite, use P4. Clique em Salvar perfil para aplicar."
                 : "Prévisualização do perfil. Clique em Salvar perfil para aplicar.";
         }
 

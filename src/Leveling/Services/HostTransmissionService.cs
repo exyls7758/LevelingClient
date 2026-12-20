@@ -42,6 +42,8 @@ namespace Multiverse.Services
         private IVideoTransport? _transport;
         private bool _ownsCapture;
         private EncoderConfig? _activeEncoderConfig;
+        private int _hevcRejectedSession = -1;
+        internal bool UsingHevc => _activeEncoderConfig?.Hevc == true;
         private volatile bool _recoveryRequiresManualStop;
         private volatile bool _armed;
         private bool _suppressAutoStartUntilDisconnect;
@@ -191,7 +193,7 @@ namespace Multiverse.Services
                 {
                     if (!TryAdoptExistingRuntimeCapture())
                     {
-                        if (!TryCreateCaptureAndEncoder(out string error))
+                        if (await CreateCaptureAndEncoderAsync() is string error)
                         {
                             _armed = false;
                             _statusText = "Não foi possível iniciar a transmissão.";
@@ -445,9 +447,30 @@ namespace Multiverse.Services
             _pipeline.RecoverAsync(new PipelineIdentity(sessionGeneration, streamGeneration,
                 _session.GetVideoSessionToken(sessionGeneration)), true);
 
-        private bool TryCreateCaptureAndEncoder(out string error)
+        private bool PreferHevc(RemoteSessionSnapshot session, MultiverseStreamProfile profile, uint fps) =>
+            session.Connected && session.Role == RemoteSessionRole.Host && session.RemoteAcceptHevc &&
+            session.SessionGeneration != _hevcRejectedSession && profile.PreferHevc && fps <= 60;
+
+        // Called only under _gate, with no sender holding the packet consumer.
+        private async Task StartConfiguredEncoderAsync(NativeCaptureSession capture, EncoderConfig config,
+            int sessionGeneration)
         {
-            error = "";
+            var result = capture.StartEncoder(config);
+            if (!result.Success && config.Hevc)
+            {
+                _hevcRejectedSession = sessionGeneration;
+                VideoIncidentRecorder.Instance.RecordEvent("HEVC_ENCODER_FALLBACK", new { result.HResult });
+                await ConfirmEncoderStopAsync(capture).ConfigureAwait(false);
+                config.Hevc = false;
+                result = capture.StartEncoder(config);
+            }
+            if (!result.Success)
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Message)
+                    ? "O NVENC não iniciou." : result.Message);
+        }
+
+        private async Task<string?> CreateCaptureAndEncoderAsync()
+        {
             if (_capture is not null || _transport is not null)
                 throw new InvalidOperationException("Uma captura anterior ainda possui recursos. Pare-a antes de iniciar outra.");
             MultiverseStreamProfile profile = _settings.GetStreamProfile();
@@ -455,10 +478,9 @@ namespace Multiverse.Services
 
             if (!hardware.NativeCoreLoaded)
             {
-                error = string.IsNullOrWhiteSpace(hardware.Error)
+                return string.IsNullOrWhiteSpace(hardware.Error)
                     ? "O núcleo nativo do Leveling não está disponível."
                     : hardware.Error!;
-                return false;
             }
 
             MonitorInfo? monitor = hardware.Monitors.FirstOrDefault(
@@ -477,20 +499,20 @@ namespace Multiverse.Services
 
             if (monitor is null)
             {
-                error = "Nenhum monitor compatível com captura foi encontrado.";
-                return false;
+                return "Nenhum monitor compatível com captura foi encontrado.";
             }
 
             CaptureOpenResult open = NativeCoreService.OpenCapture(monitor.DeviceName);
             if (open.Session is null)
             {
-                error = open.Error ?? "Falha ao abrir a captura do monitor.";
-                return false;
+                return open.Error ?? "Falha ao abrir a captura do monitor.";
             }
 
             NativeCaptureSession capture = open.Session;
+            var session = _session.GetSnapshot();
             EncoderConfig config = new()
             {
+                Hevc = PreferHevc(session, profile, profile.Fps),
                 Fps = profile.Fps,
                 MaxWidth = profile.MaxWidth,
                 MaxHeight = profile.MaxHeight,
@@ -502,15 +524,12 @@ namespace Multiverse.Services
             _capture = capture;
             _ownsCapture = true;
             _activeEncoderConfig = config;
-            EncoderStartResult encoder = capture.StartEncoder(config);
-            if (!encoder.Success)
-                throw new InvalidOperationException(string.IsNullOrWhiteSpace(encoder.Message)
-                    ? "O NVENC não iniciou." : encoder.Message);
+            await StartConfiguredEncoderAsync(capture, config, session.SessionGeneration).ConfigureAwait(false);
 
             _activeMonitor = monitor;
             _monitorDeviceName = monitor.DeviceName;
             _settings.SaveMonitor(monitor.DeviceName);
-            return true;
+            return null;
         }
 
         private CancellationTokenSource BeginBootstrap()
@@ -575,20 +594,9 @@ namespace Multiverse.Services
                 throw new InvalidOperationException("A sessão não possui um endpoint UDP remoto.");
 
             MultiverseStreamProfile profile = _settings.GetStreamProfile();
-            EncoderStats? encoder = capture.GetEncoderStats();
-            uint streamWidth = encoder?.Width > 0 ? encoder.Width : capture.SourceWidth;
-            uint streamHeight = encoder?.Height > 0 ? encoder.Height : capture.SourceHeight;
-            uint fps = encoder?.TargetFps > 0 ? encoder.TargetFps : profile.Fps;
-            uint bitrate = encoder?.BitrateKbps > 0 ? encoder.BitrateKbps : profile.BitrateKbps;
-
             int sessionGeneration = expected?.SessionGeneration ?? session.SessionGeneration;
             if (session.SessionGeneration != sessionGeneration) return;
-            long streamGeneration = await _session.PublishStreamConfigAsync(
-                streamWidth, streamHeight, fps, bitrate, sessionGeneration);
-            if (streamGeneration <= 0)
-                throw new InvalidOperationException("A sessão mudou antes de publicar o vídeo.");
-
-            allocated?.Invoke(streamGeneration);
+            long streamGeneration;
 
             // Start automatic audio in parallel with video bootstrap. Audio never
             // gates NVENC/UDP startup.
@@ -596,13 +604,41 @@ namespace Multiverse.Services
 
             // A bounded, cancellable handshake replaces the old fixed delay.
             // Never send the first GOP to a receiver that did not acknowledge it.
-            using CancellationTokenSource bootstrap = BeginBootstrap();
+            CancellationTokenSource bootstrap = BeginBootstrap();
             try
             {
-                if (!await _session.WaitForRemoteVideoReadyAsync(
-                    streamGeneration, sessionGeneration, TimeSpan.FromSeconds(5),
-                    bootstrap.Token))
+                while (true)
                 {
+                    // Also covers a pre-armed host or a new peer at the same address.
+                    if (_ownsCapture && _activeEncoderConfig is { } config &&
+                        config.Hevc != PreferHevc(session, profile, config.Fps))
+                    {
+                        await ConfirmEncoderStopAsync(capture).ConfigureAwait(false);
+                        config.Hevc = PreferHevc(session, profile, config.Fps);
+                        await StartConfiguredEncoderAsync(capture, config, sessionGeneration).ConfigureAwait(false);
+                    }
+                    bootstrap.Token.ThrowIfCancellationRequested();
+                    var encoder = capture.GetEncoderStats();
+                    streamGeneration = await _session.PublishStreamConfigAsync(
+                        encoder?.Width > 0 ? encoder.Width : capture.SourceWidth,
+                        encoder?.Height > 0 ? encoder.Height : capture.SourceHeight,
+                        encoder?.TargetFps > 0 ? encoder.TargetFps : profile.Fps,
+                        encoder?.BitrateKbps > 0 ? encoder.BitrateKbps : profile.BitrateKbps,
+                        sessionGeneration, UsingHevc);
+                    if (streamGeneration <= 0)
+                        throw new InvalidOperationException("A sessão mudou antes de publicar o vídeo.");
+                    allocated?.Invoke(streamGeneration);
+                    if (await _session.WaitForRemoteVideoReadyAsync(streamGeneration, sessionGeneration,
+                        TimeSpan.FromSeconds(5), bootstrap.Token)) break;
+                    bootstrap.Token.ThrowIfCancellationRequested();
+                    if (UsingHevc && _ownsCapture && _session.IsCurrentVideoStream(
+                        streamGeneration, sessionGeneration, RemoteSessionRole.Host))
+                    {
+                        // Retry once with a new wire ID. Late READY/UDP from HEVC cannot unlock AVC.
+                        _hevcRejectedSession = sessionGeneration;
+                        VideoIncidentRecorder.Instance.RecordEvent("HEVC_CLIENT_FALLBACK", new { streamGeneration });
+                        continue;
+                    }
                     string reason = _session.GetVideoStartupFailure(
                         streamGeneration, sessionGeneration);
                     throw new InvalidOperationException(

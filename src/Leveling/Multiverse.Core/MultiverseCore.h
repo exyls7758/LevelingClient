@@ -54,7 +54,7 @@ struct MV_EncoderConfig
     // Diagnostics: 5=WGC isolated BGRA, 4=DXGI isolated BGRA,
     // 1=legacy NV12 same-device, 2=ARGB same-device, 3=synthetic ARGB.
     std::uint32_t LabInputMode;
-    std::uint32_t ReservedLab;
+    std::uint32_t Hevc; // Formerly reserved. Zero keeps H.264.
 };
 
 struct MV_CapturePipelineStats
@@ -442,6 +442,10 @@ MV_API std::int32_t __cdecl MV_DecoderCreate(
     std::uint32_t expectedHeight,
     std::uint32_t previewMaxWidth,
     void** decoderHandle);
+
+MV_API std::int32_t __cdecl MV_DecoderCreateHevc(
+    std::uint32_t expectedWidth, std::uint32_t expectedHeight,
+    std::uint32_t previewMaxWidth, void** decoderHandle);
 
 MV_API void __cdecl MV_DecoderDestroy(
     void* decoderHandle);
